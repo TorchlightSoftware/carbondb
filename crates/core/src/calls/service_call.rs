@@ -37,7 +37,7 @@ use crate::carbon::{Cancel, Carbon};
 use crate::calls::deadline::Deadline;
 use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, internal, timed_out};
 use crate::ops::effects::{EffectLog, Turn};
-use crate::ops::reads::Reading;
+use crate::ops::reads::{self, Reading};
 use crate::channels::service::ServiceStore;
 use crate::sql::call_window::CallWindow;
 use crate::store::Reader;
@@ -369,7 +369,7 @@ impl ServiceCall {
 // what is there now, which no later op changes.
 fn keep_reads(target: &ServiceStore, conn: &Conn) -> Result<()> {
   match conn {
-    Conn::AsOf(as_of) => target.op_writer.record_reads(target.store(), target.is_applying(), as_of.end()?, as_of.reading().clone()),
+    Conn::AsOf(as_of) => reads::record(target.channel.log(), &target.id, &as_of.end()?, as_of.reading()),
     Conn::Reader(reader) => reader.end().map(|_| ()),
     Conn::Writer => Ok(()),
   }

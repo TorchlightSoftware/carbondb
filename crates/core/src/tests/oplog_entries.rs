@@ -74,3 +74,30 @@ fn keeps_the_log_and_data_across_a_restart() {
   assert_eq!(texts(&space.store().reader().unwrap()).unwrap(), json!(["kept"]));
   assert_eq!(logged(&space), vec!["POST [notes]/run"]);
 }
+
+// An op logged while another applies has its pointer held until that turn
+// ends; a crash before then loses the pointer, never the op, and the store
+// points to it again from its channel's log as it opens.
+#[test]
+fn a_pointer_held_while_an_op_applies_is_taken_up_again_after_a_crash() {
+  let (directory, carbon) = carbon();
+  let identity = alice(&carbon);
+  let room = room_channel(&carbon, &identity);
+  let space = service(&carbon, &room, "notes");
+  arrives(&carbon, &space, json!([{"hang": true}]), 1);
+  arrives(&carbon, &space, json!([{"insert": "logged meanwhile"}]), 2);
+  assert_eq!((entries(&space).len(), crate::ops::pointers::hashes(space.store()).unwrap().len()), (2, 1), "both are logged; the second's pointer is held");
+  // As a crash leaves it: the applying op's transaction never commits. The
+  // hung call keeps this instance alive, so its lock is let go by hand.
+  space.store().end_write(false).unwrap();
+  drop((crate::testing::hung(), space, carbon));
+
+  let restarted = crate::testing::reopen(&directory);
+  crate::testing::register_notes(&restarted);
+  let space = service(&restarted, &room, "notes");
+  for busy in crate::testing::hung() {
+    busy.settle(Ok(json!([]))).unwrap();
+  }
+  assert_eq!(outcomes(&space), vec![Ok(()), Ok(())]);
+  assert_eq!(texts(&space.store().reader().unwrap()).unwrap(), json!(["logged meanwhile"]));
+}

@@ -123,3 +123,20 @@ fn a_write_into_a_store_whose_op_waits_to_read_the_writer_is_refused_at_once() {
   assert_eq!(outcomes(&roles), vec![Ok(()), Ok(()), Err(508)], "the write back into [books] would wait for itself");
   assert_eq!(outcomes(&books), vec![Ok(())]);
 }
+
+// `[roles]` is applying an op placed after `[books]`' entry, which holds its
+// file; the entry reads Sarah's row all the same, and its read is recorded in
+// the channel's log at once, so a crash before `[roles]`' turn ends loses nothing.
+#[test]
+fn a_read_is_recorded_as_it_ends_while_the_store_read_is_applying_an_op() {
+  let (_directory, carbon, roles, books) = books_and_roles();
+  arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
+  arrives(&carbon, &roles, json!([{"hang": true}]), 20);
+  arrives(&carbon, &books, entry(), 10);
+  assert_eq!(outcomes(&books), vec![Ok(())]);
+  let recorded = books.channel.log().all("SELECT read_store, tbl, key, reader_store FROM carbon_read", &[]).unwrap();
+  assert_eq!(recorded, [json!({"read_store": roles.id, "tbl": "note", "key": r#"["sarah"]"#, "reader_store": books.id})]);
+  for busy in hung() {
+    busy.settle(Ok(json!([]))).unwrap();
+  }
+}

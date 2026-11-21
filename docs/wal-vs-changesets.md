@@ -67,7 +67,7 @@ A column the table gained since the reader's place keeps its current value, or i
 
 ## Finding the writes after a place
 
-`carbon_write` and `carbon_read` are keyed by table, key and place, so the writes or reads of a row after a place are one range of the index. Keyed by table, key and op hash, as first built, finding them read every write the row ever had: about 4 ms per read of a row with 10,000 writes, whichever way it was then read.
+`carbon_write` in each store, and `carbon_read` in the channel's log file, are keyed by the row, its table and key, then place, so the writes or reads of a row after a place are one range of the index. Keyed by table, key and op hash, as first built, finding them read every write the row ever had: about 4 ms per read of a row with 10,000 writes, whichever way it was then read.
 
 ## What this leaves open
 

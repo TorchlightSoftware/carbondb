@@ -6,10 +6,13 @@
 //! of a row placed after a place are one range of the index, however many
 //! there are before it.
 //!
-//! The op reading is the read service's reader. Its reads are recorded in the
-//! read service's store, with its place and the store it applies in, so an op
-//! applied or undone there at an earlier place, which changes what it read,
-//! re-runs it (`readers_of`).
+//! Each store indexes the rows its own ops wrote (`carbon_write`). Reads are
+//! recorded in the channel's log file (`carbon_read`), beside its other
+//! device-local tables, by the store read, with the reader's place and the
+//! store it applies in, so an op applied or undone in the store read at an
+//! earlier place, which changes what it read, re-runs it (`readers_of`). The
+//! log takes writes whatever the store read is doing, so a read is recorded
+//! as it ends, never held for later.
 
 use serde_json::{Value, json};
 
@@ -31,8 +34,13 @@ pub struct Reading {
 const AFTER: &str = "tbl = ? AND key = ? AND (time, device, %hash) > (?, ?, ?)";
 
 fn after(row: &Row, place: &Pointer, hash: &str) -> (String, Vec<Value>) {
-  let params = vec![json!(row.table), json!(row.key), json!(place.time), json!(place.device.as_deref().unwrap_or_default()), json!(place.hash)];
+  let params = vec![json!(row.table), json!(row.key), json!(place.time), json!(device(place)), json!(place.hash)];
   (AFTER.replace("%hash", hash), params)
+}
+
+// A place's device as the indexes key it.
+fn device(place: &Pointer) -> &str {
+  place.device.as_deref().unwrap_or_default()
 }
 
 // The changesets of the ops placed after a place that changed a row, newest
@@ -44,31 +52,34 @@ pub fn later_changesets(db: &dyn Db, row: &Row, place: &Pointer) -> Result<Vec<V
   db.all(&sql, &params)?.into_iter().map(|found| Ok(serde_json::from_value(found["changeset"].clone())?)).collect()
 }
 
-// Record that a reader read these rows; a row it read before stays recorded once.
-pub fn record(db: &dyn Db, rows: &[Row], reading: &Reading) -> Result<()> {
+// Record in a channel's log that a reader read these rows of a store; a row
+// it read before stays recorded once.
+pub fn record(log: &dyn Db, read_store: &str, rows: &[Row], reading: &Reading) -> Result<()> {
   let place = &reading.place;
   rows.iter().try_for_each(|row| {
-    let params = [json!(row.table), json!(row.key), json!(place.time), json!(place.device.as_deref().unwrap_or_default()), json!(place.hash), json!(reading.store)];
-    db.run("INSERT OR REPLACE INTO carbon_read (tbl, key, time, device, reader, store) VALUES (?, ?, ?, ?, ?, ?)", &params).map(|_| ())
+    let params = [json!(read_store), json!(row.table), json!(row.key), json!(place.time), json!(device(place)), json!(place.hash), json!(reading.store)];
+    log.run("INSERT OR REPLACE INTO carbon_read (read_store, tbl, key, time, device, reader, reader_store) VALUES (?, ?, ?, ?, ?, ?, ?)", &params).map(|_| ())
   })
 }
 
-// The readers placed after an op that read any of the rows it changed, each
-// once, in the shared order: what it changed is what they should have seen.
-pub fn readers_of(db: &dyn Db, rows: &[Row], placed: &Pointer) -> Result<Vec<Reading>> {
+// The readers placed after an op in a store that read any of the rows it
+// changed, each once, in the shared order: what it changed is what they
+// should have seen.
+pub fn readers_of(log: &dyn Db, read_store: &str, rows: &[Row], placed: &Pointer) -> Result<Vec<Reading>> {
   let found = rows.iter().map(|row| {
     let (after, params) = after(row, placed, "reader");
-    db.all(&format!("SELECT reader AS hash, store, time, NULLIF(device, '') AS device FROM carbon_read WHERE {after}"), &params)
+    let sql = format!("SELECT reader AS hash, reader_store, time, NULLIF(device, '') AS device FROM carbon_read WHERE read_store = ? AND {after}");
+    log.all(&sql, &[[json!(read_store)].as_slice(), &params].concat())
   });
-  let mut readers: Vec<Reading> = found.collect::<Result<Vec<Vec<Value>>>>()?.into_iter().flatten().map(|row| Reading { place: Pointer::of(&row), store: row["store"].as_str().unwrap_or_default().to_string() }).collect();
+  let mut readers: Vec<Reading> = found.collect::<Result<Vec<Vec<Value>>>>()?.into_iter().flatten().map(|row| Reading { place: Pointer::of(&row), store: row["reader_store"].as_str().unwrap_or_default().to_string() }).collect();
   readers.sort_by(|one, other| (one.place.time, &one.place.device, &one.place.hash).cmp(&(other.place.time, &other.place.device, &other.place.hash)));
   readers.dedup();
   Ok(readers)
 }
 
-// Forget what readers read, as they are taken up again to read anew.
-pub fn forget(db: &dyn Db, readers: &[Reading]) -> Result<()> {
-  readers.iter().try_for_each(|reader| db.run("DELETE FROM carbon_read WHERE reader = ?", &[json!(reader.place.hash)]).map(|_| ()))
+// Forget everything readers read, in every store, as they are taken up again to read anew.
+pub fn forget(log: &dyn Db, readers: &[Reading]) -> Result<()> {
+  readers.iter().try_for_each(|reader| log.run("DELETE FROM carbon_read WHERE reader = ?", &[json!(reader.place.hash)]).map(|_| ()))
 }
 
 #[cfg(test)]
@@ -126,29 +137,43 @@ pub(crate) mod tests {
     }
   }
 
+  // A channel's log, holding its device-local tables.
+  fn log() -> (tempfile::TempDir, Store) {
+    let directory = tempfile::tempdir().unwrap();
+    let log = Store::open(&directory.path().join("log.db")).unwrap();
+    log.migrate(crate::channels::channel::MIGRATIONS).unwrap();
+    (directory, log)
+  }
+
+  // The steps of a statement's query plan.
+  fn plan(db: &dyn Db, sql: &str, params: &[Value]) -> String {
+    db.all(&format!("EXPLAIN QUERY PLAN {sql}"), params).unwrap().iter().map(|step| step["detail"].as_str().unwrap().to_string()).collect::<Vec<_>>().join("; ")
+  }
+
   // However many ops wrote or read a row before a place, the ones after it
   // are one range of the index, never a scan of the row's whole history.
   #[test]
   fn the_writers_and_readers_of_a_row_after_a_place_are_one_range_of_their_index() {
-    let (_directory, store) = store(MEMBER);
-    let (after, params) = after(&member("ann"), &place("reader", 5), "hash");
-    let plan = |sql: String| -> String { store.all(&format!("EXPLAIN QUERY PLAN {sql}"), &params).unwrap().iter().map(|step| step["detail"].as_str().unwrap().to_string()).collect::<Vec<_>>().join("; ") };
-    let writers = plan(format!("SELECT hash FROM carbon_write WHERE {after}"));
+    let ((_store_directory, store), (_log_directory, log)) = (store(MEMBER), log());
+    let (after_writes, params) = after(&member("ann"), &place("reader", 5), "hash");
+    let writers = plan(&store, &format!("SELECT hash FROM carbon_write WHERE {after_writes}"), &params);
     assert!(writers.contains("USING PRIMARY KEY (tbl=? AND key=? AND (time,device,hash)>(?,?,?))"), "{writers}");
-    let (after, _) = super::after(&member("ann"), &place("reader", 5), "reader");
-    let readers = plan(format!("SELECT reader FROM carbon_read WHERE {after}"));
-    assert!(readers.contains("USING PRIMARY KEY (tbl=? AND key=? AND (time,device,reader)>(?,?,?))"), "{readers}");
+    let (after_reads, params) = after(&member("ann"), &place("reader", 5), "reader");
+    let readers = plan(&log, &format!("SELECT reader FROM carbon_read WHERE read_store = ? AND {after_reads}"), &[[json!("roles")].as_slice(), &params].concat());
+    assert!(readers.contains("USING PRIMARY KEY (read_store=? AND tbl=? AND key=? AND (time,device,reader)>(?,?,?))"), "{readers}");
   }
 
   #[test]
-  fn readers_placed_after_a_change_to_a_row_they_read_are_found_once_each() {
-    let (_directory, store) = store(MEMBER);
+  fn readers_placed_after_a_change_to_a_row_they_read_are_found_once_each_in_the_store_they_read() {
+    let (_directory, log) = log();
     let reading = |hash: &str, time: u64| Reading { place: place(hash, time), store: "books".into() };
-    record(&store, &[member("ann"), member("bob")], &reading("early", 5)).unwrap();
-    record(&store, &[member("ann"), member("bob")], &reading("late", 25)).unwrap();
-    record(&store, &[member("carol")], &reading("other", 30)).unwrap();
-    assert_eq!(readers_of(&store, &[member("ann"), member("bob")], &place("change", 20)).unwrap(), [reading("late", 25)]);
-    forget(&store, &[reading("late", 25)]).unwrap();
-    assert_eq!(readers_of(&store, &[member("ann")], &place("change", 20)).unwrap(), []);
+    record(&log, "roles", &[member("ann"), member("bob")], &reading("early", 5)).unwrap();
+    record(&log, "roles", &[member("ann"), member("bob")], &reading("late", 25)).unwrap();
+    record(&log, "roles", &[member("carol")], &reading("other", 30)).unwrap();
+    record(&log, "ledger", &[member("ann")], &reading("elsewhere", 25)).unwrap();
+    assert_eq!(readers_of(&log, "roles", &[member("ann"), member("bob")], &place("change", 20)).unwrap(), [reading("late", 25)]);
+    forget(&log, &[reading("late", 25), reading("elsewhere", 25)]).unwrap();
+    assert_eq!(readers_of(&log, "roles", &[member("ann")], &place("change", 20)).unwrap(), []);
+    assert_eq!(readers_of(&log, "ledger", &[member("ann")], &place("change", 20)).unwrap(), []);
   }
 }

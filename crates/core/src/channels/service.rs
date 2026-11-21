@@ -35,7 +35,7 @@ use carbondb_service_bindings::migrations::Migration;
 // store tracks the system database's migrations beside these.
 pub const MIGRATIONS: &[Migration] = &[
   ("store/0001_pointers_and_results", include_str!("../../migrations/store/0001_pointers_and_results.sql")),
-  ("store/0002_rows_written_and_read", include_str!("../../migrations/store/0002_rows_written_and_read.sql")),
+  ("store/0002_rows_written", include_str!("../../migrations/store/0002_rows_written.sql")),
 ];
 
 // Where a space is in applying its ops: initializing until its package is

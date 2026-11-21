@@ -16,7 +16,10 @@ use crate::store::Store;
 use carbondb_service_bindings::migrations::Migration;
 
 // The tables of a channel's log, as forward-only migrations.
-pub const MIGRATIONS: &[Migration] = &[("log/0001_channel_log", include_str!("../../migrations/log/0001_channel_log.sql"))];
+pub const MIGRATIONS: &[Migration] = &[
+  ("log/0001_channel_log", include_str!("../../migrations/log/0001_channel_log.sql")),
+  ("log/0002_reads", include_str!("../../migrations/log/0002_reads.sql")),
+];
 
 // Whether a channel is synced with peers or is this device's own.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -354,9 +354,10 @@ impl Carbon {
   // Take up again, in their own stores, the readers placed after ops here
   // that read rows those ops changed: they read them as they no longer stand.
   fn reread(self: &Rc<Self>, space: &ServiceStore, changed: &[(Pointer, Vec<Row>)]) -> Result<()> {
-    let found = changed.iter().map(|(place, rows)| reads::readers_of(space.store(), rows, place)).collect::<Result<Vec<Vec<Reading>>>>()?;
+    let log = space.channel.log();
+    let found = changed.iter().map(|(place, rows)| reads::readers_of(log, &space.id, rows, place)).collect::<Result<Vec<Vec<Reading>>>>()?;
     let readers: Vec<Reading> = found.concat();
-    reads::forget(space.store(), &readers)?;
+    reads::forget(log, &readers)?;
     readers.iter().try_for_each(|reader| {
       let store = self.store(&reader.store)?;
       store.reconsider(&reader.place.hash);
