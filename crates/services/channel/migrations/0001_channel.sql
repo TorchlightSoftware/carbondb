@@ -1,6 +1,6 @@
 -- [channel]: what the channel is, fixed by its first op, and whether it is
--- sealed; the services it names; the channels it points to; its members and
--- the invitations not yet accepted.
+-- sealed; the services it names, each with the names it calls; the channels
+-- it points to; its members and the invitations not yet accepted.
 CREATE TABLE origin (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   kind TEXT NOT NULL,
@@ -12,7 +12,8 @@ CREATE TABLE service (
   name TEXT PRIMARY KEY,
   space TEXT NOT NULL,
   package TEXT NOT NULL,
-  version TEXT NOT NULL
+  version TEXT NOT NULL,
+  calls TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE ref (
   channel TEXT PRIMARY KEY,

@@ -379,7 +379,7 @@ mod tests {
 
   #[test]
   fn a_write_waits_for_the_watches_its_commit_owes_a_run_and_a_get_for_none() {
-    use crate::testing::{actor, alice, call_now, later, personal_notes, timed};
+    use crate::testing::{actor, alice, call_now, hung, later, personal_notes, timed};
     use serde_json::json;
 
     let (_directory, carbon, timers) = timed();
@@ -397,13 +397,16 @@ mod tests {
     assert_eq!(post("a").watches, [texts], "only the watch that read what it wrote");
     assert_eq!(call_now(&carbon, &personal, &actor(&identity), "GET [notes]/texts", Value::Null).unwrap().watches, Vec::<WatchId>::new());
 
+    hung();
     watching("GET [notes]/hang");
     let write = later(|answer| carbon.call(space, acting, "POST [notes]/run", insert("b"), answer));
     let read = later(|answer| carbon.call(space, acting, "GET [notes]/texts", Value::Null, answer));
     assert!(write.borrow().is_none(), "a write waits for a watch in flight, judged only when it answers");
     assert_eq!(read.borrow_mut().take().unwrap().unwrap(), json!(["a", "b"]), "a GET answers at once");
-    timers.run();
-    assert_eq!(answers.borrow().last(), Some(&Err(504)), "the hung watch times out");
+    assert!(timers.delays().is_empty(), "a watch's GET has no deadline: its quota bounds a component's");
+    let [watched] = hung().try_into().ok().unwrap();
+    watched.settle(Ok(json!("late"))).unwrap();
+    assert_eq!(answers.borrow().last(), Some(&Ok(json!("late"))), "the watch answers when its GET does");
     assert!(write.borrow_mut().take().unwrap().is_ok(), "which frees the write");
   }
 

@@ -204,14 +204,14 @@ fn a_row_whose_time_is_too_far_ahead_or_impossible_is_refused_unlogged_and_leave
 #[test]
 fn a_carbon_op_replays_on_another_replica_without_making_its_effects_again() {
   let (_first, one) = carbon();
-  register_script(&one, "jots");
+  register_script(&one, "jots", &[]);
   let identity = alice(&one);
   let room = crate::testing::room_channel(&one, &identity);
   on(&one, &room, &identity, "POST [@carbon]/services", json!({"name": "jots"})).unwrap();
   let added = one.named(&room, "jots").unwrap();
 
   let (_second, two) = carbon();
-  register_script(&two, "jots");
+  register_script(&two, "jots", &[]);
   let replica = two.create_channel(&room, &identity.id).unwrap();
   for row in oplog::rows(one.channel(&room).unwrap().log()).unwrap() {
     now(|received| two.receive(&room, row, received)).unwrap();

@@ -13,8 +13,11 @@
 //! What a component reaches of the outside world is what the host links: the
 //! world's `host` imports, which reach the core (`host`); WASI, closed
 //! (`wasi`); and `wasi:http`, whose every request is the core's `fetch`
-//! effect (`http`). An instance that computes without yielding is made to yield
-//! every epoch tick, so a call's deadline can pass and abandon it.
+//! effect (`http`). What an instance computes is metered as fuel and charged
+//! to its call's quota each time it meets the core (`host`), so a call that
+//! computes too much traps the same on every device. An instance that
+//! computes without yielding is made to yield every epoch tick, so the core
+//! goes on with its other work meanwhile.
 //!
 //! A component compiles off the core's thread, once per process, and its
 //! compiled code is kept on disk (`compile`).
@@ -31,12 +34,13 @@ use std::rc::Rc;
 use carbondb_service_bindings::manifest::Manifest;
 use carbondb_service_bindings::package::{embed, manifest_of};
 use serde_json::{Value, json};
-use wasmtime::Store;
+use wasmtime::{Store, Trap};
 use wasmtime::component::InstancePre;
 
 use crate::error::{Result, ServiceError, bad_request, internal};
 use crate::calls::service_call::ServiceCall;
-use crate::services::{Service, Setup, startup_timeout, timeout};
+use crate::services::quota::{Account, Quota};
+use crate::services::{Service, Setup, Timeouts, startup_timeout};
 use crate::{Db, HandlerContext};
 use compile::{ENGINE, block_on, compiled};
 use host::{Running, Turn};
@@ -86,7 +90,9 @@ impl Package {
       name: name.into(),
       version: package.version.clone(),
       binding: package.manifest.binding().map(str::to_string),
-      timeout: timeout(package.manifest.timeout),
+      quota: Quota::of(package.manifest.quota),
+      calls: package.manifest.calls.clone(),
+      timeouts: Timeouts::of(package.manifest.effect_timeouts()),
       always: package.manifest.replicated_always(),
       health: package.manifest.health.clone(),
       startup: startup_timeout(package.manifest.startup_timeout),
@@ -100,13 +106,13 @@ impl Package {
   fn setup(&self, db: Rc<dyn Db>) -> Result<()> {
     let ready = self.ready()?;
     let running = Running::register(host::Context::Setup(db));
-    let mut store = self.store(running.id(), None);
+    let mut store = self.store(running.id(), None, None);
     block_on(async {
       let instance = ready.instantiate_async(&mut store).await?;
       let setup = instance.get_typed_func::<(), (std::result::Result<(), String>,)>(&mut store, "setup")?;
       setup.call_async(&mut store, ()).await
     })
-    .map_err(trapped)?
+    .map_err(|error| trapped(error, None))?
     .0
     .map_err(|text| ServiceError::from_text(&text))
   }
@@ -116,10 +122,11 @@ impl Package {
   fn start(self: &Rc<Self>, call: Rc<ServiceCall>) {
     let running = Running::register(host::Context::Call(Rc::clone(&call)));
     let request = request_of(call.as_ref(), self.manifest.binding());
-    let mut store = self.store(running.id(), call.op().map(|op| (op.hash.as_str(), op.time)));
+    let mut store = self.store(running.id(), call.op().map(|op| (op.hash.as_str(), op.time)), call.account().cloned());
     let (package, settling) = (Rc::clone(self), Rc::clone(&call));
     let task = async move {
       let answer = package.handle(&mut store, request).await;
+      host::meter(&mut store);
       drop(running);
       let _ = settling.settle(answer);
     };
@@ -129,21 +136,25 @@ impl Package {
 
   async fn handle(&self, store: &mut Store<Turn>, request: String) -> Result<Value> {
     let ready = self.ready()?;
+    let account = store.data().account().cloned();
     let answered = async {
       let instance = ready.instantiate_async(&mut *store).await?;
       let handle = instance.get_typed_func::<(String,), (std::result::Result<String, String>,)>(&mut *store, "handle")?;
       store.run_concurrent(async |accessor| handle.call_concurrent(accessor, (request,)).await).await?
     };
-    match answered.await.map_err(trapped)?.0 {
+    match answered.await.map_err(|error| trapped(error, account.as_ref()))?.0 {
       Ok(text) => serde_json::from_str(&text).map_err(|error| internal(format!("The service answered with malformed JSON: {error}"))),
       Err(text) => Err(ServiceError::from_text(&text)),
     }
   }
 
   // A store for one instance, reaching what is registered as `id`; `op`, the
-  // hash and time of the op a write runs in, seeds its WASI.
-  fn store(&self, id: u64, op: Option<(&str, u64)>) -> Store<Turn> {
-    let mut store = Store::new(&ENGINE, Turn::new(id, op));
+  // hash and time of the op a write runs in, seeds its WASI. Its fuel is what
+  // its call's account has left, or unbounded for `setup`, which no quota meters.
+  fn store(&self, id: u64, op: Option<(&str, u64)>, account: Option<Account>) -> Store<Turn> {
+    let fuel = account.as_ref().map_or(u64::MAX, Account::left);
+    let mut store = Store::new(&ENGINE, Turn::new(id, op, account, fuel));
+    store.set_fuel(fuel).expect("the engine meters fuel");
     store.set_epoch_deadline(1);
     store.epoch_deadline_async_yield_and_update(1);
     store
@@ -161,7 +172,11 @@ fn request_of(call: &ServiceCall, binding: Option<&str>) -> String {
   json!({"method": call.method(), "resource": call.resource(), "input": call.input(), "actor": call.actor(), "op": call.op(), "binding": binding}).to_string()
 }
 
-// A trap inside an instance, as the call's failure.
-fn trapped(error: wasmtime::Error) -> ServiceError {
-  internal(format!("The service failed: {error:?}"))
+// A trap inside an instance, as the call's failure: running out of fuel is
+// its call's quota spent, the same on every device.
+fn trapped(error: wasmtime::Error, account: Option<&Account>) -> ServiceError {
+  match (error.downcast_ref::<Trap>(), account) {
+    (Some(Trap::OutOfFuel), Some(account)) => account.exceeded(),
+    _ => internal(format!("The service failed: {error:?}")),
+  }
 }

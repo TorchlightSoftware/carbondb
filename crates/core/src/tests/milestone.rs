@@ -34,8 +34,8 @@ fn identities(carbon: &Rc<crate::Carbon>) -> Value {
 fn flow(sync: &str) {
   let (_first, one) = syncing(sync);
   let (_second, two) = syncing(sync);
-  register_script(&one, "chat");
-  register_script(&two, "chat");
+  register_script(&one, "chat", &[]);
+  register_script(&two, "chat", &[]);
 
   // Device 1 founds alice; device 2 shows a code, which device 1 scans.
   let alice = found(&one, "alice", &[]);

@@ -1,6 +1,6 @@
 # Reads are consistent within a channel
 
-Status: implemented — pending review: `callsync` in the core, its as-of reads rebuilt from changesets, waits and reader re-runs, tested as cases 1, 3, 6, 8 and 12 and the example under "Reading the past" ([replication.md](../../docs/replication.md#consistent-reads), [wal-vs-changesets.md](../../docs/wal-vs-changesets.md)), and in the JavaScript package; not built: `call`'s own timeout, the cost cases 5, 7 and 9–11, and pruning changesets and the op log
+Status: implemented — pending review: `callsync` in the core, its as-of reads rebuilt from changesets, waits and reader re-runs, tested as cases 1, 3, 6, 8 and 12 and the example under "Reading the past" ([replication.md](../../docs/replication.md#consistent-reads), [wal-vs-changesets.md](../../docs/wal-vs-changesets.md)), and in the JavaScript package; `call` bounded by its caller's timeout for it; not built: the cost cases 5, 7 and 9–11, and pruning changesets and the op log
 
 ## Why
 
@@ -13,12 +13,12 @@ A service chooses, call by call, between two ways of calling another service in 
 ### `callsync`: consistent with the caller's place
 
 - **Reads at the caller's place.** A GET made through `callsync` inside a write is answered at the caller's place in the channel's shared order, on every replica, and what it read is kept in the service read as read by the caller's op, which an op applied there at an earlier place runs again. Its own effects are recorded on the caller's row and replayed, so it need not be pure.
-- **Only the reader waits.** The op waits until the service it reads has applied every op before its place. A service that depends on another bears its slowness and failures: if `[identity]` is behind, `[books]` waits; if `[identity]` is stopped, `[books]`'s readers stall. A service that reads no other, such as `[chat]`, applies side by side and never waits.
-- **Waiting counts against the deadline.** Time a `callsync` spends waiting on another service counts against the caller's timeout.
+- **Only the reader waits.** The op waits until the service it reads has applied every op before its place. A service that depends on another bears its slowness and failures: if `[identity]` is behind, `[books]` waits; if `[identity]` is stopped, `[books]` stops with it, its op pending, and resumes when `[identity]` does. A service that reads no other, such as `[chat]`, applies side by side and never waits.
+- **Waiting costs nothing.** Time a `callsync` spends waiting on another service is this device's own processing: it counts against no quota, and no clock ends it.
 - **The service read is never held back.** When `[identity]` is already ahead of the reader's place, each row is read as of that place, rebuilt from the changesets of `[identity]`'s later ops, without pausing `[identity]` ([Reading the past](#reading-the-past)).
 - **Reads by id only.** A statement that reads a whole table of another service is refused, because it cannot be read as of a place row by row. Whether a statement reads one row is found at run time, as for every read: the SQLite authorizer reports its tables, and [lookup.rs](../../crates/core/src/sql/lookup.rs) narrows it to one row when the query planner confirms a search by whole primary key. The verdict is the same on every replica running the same version.
 - **An earlier op re-runs only its readers.** Any op `[identity]` applies at a place before a reader that already read a row it writes re-runs that reader, and nothing else, whether or not the op is late within `[identity]`; `[identity]` itself rewinds as it does today.
-- **No deadlock.** Every wait targets an earlier place in the shared order, so two services reading each other never wait on each other forever. A write into the reader's service, made by an op the reader waits on, would queue behind the reader; it is refused at once (`508 LOOP_DETECTED`).
+- **No deadlock.** A service calls only the services it declares, and a channel's services and what they call form a graph with no cycle, so no reader ever waits, through any chain of calls or reads, on itself ([channels.md](../../docs/channels.md#calls-between-services)).
 - **Writes keep their cause.** A write made through `callsync` is bound to the op that made it and follows it, as calls within a channel do today.
 
 ### `call`: an effect, made once
@@ -26,7 +26,7 @@ A service chooses, call by call, between two ways of calling another service in 
 - **Made once and recorded.** A call made through `call`, read or write, is an effect: made on the op's first run, its answer recorded on the row, and replayed on every later run. It never joins the caller's read set.
 - **No cause.** A write made through `call` is a message bound to nothing. When the caller is later refused, the write stays; undoing it takes a compensating call, as in a saga. The write is an ordinary op in its own service, applied in that service's order like any other.
 - **Searching, then acting by id.** A service that needs to search another searches through `call`, then reads or writes the ids it chose through `callsync`. An app can do the same from outside any op.
-- **Its own timeout.** A `call` does not count against the caller's timeout; it has its own default timeout.
+- **Its own timeout.** A `call` is a side effect of its caller, bounded by the caller's timeout for `call` (`[effects.call]` in its `service.toml`, 200 ms by default); its work in the service called counts against that service's quota.
 
 ## Reading the past
 

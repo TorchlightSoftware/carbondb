@@ -41,7 +41,11 @@ pub fn service() -> Service {
     name: "carbon".into(),
     version: concat!("carbondb@", env!("CARGO_PKG_VERSION")).into(),
     binding: None,
-    timeout: crate::services::DEFAULT_TIMEOUT,
+    // The core's own work, which no quota meters.
+    quota: crate::services::quota::DEFAULT_QUOTA,
+    // The core's own calls, into the builtins and the stores it creates, which call nothing back.
+    calls: vec![],
+    timeouts: crate::services::Timeouts::default(),
     always: vec![],
     health: None,
     startup: crate::services::DEFAULT_STARTUP_TIMEOUT,

@@ -9,7 +9,7 @@ use crate::testing::{awaited, register_script, replicated, until};
 // A room running `[notes]` and `[jots]`, and alice.
 fn room_with_jots() -> (tempfile::TempDir, Rc<crate::Carbon>, crate::Identity, String) {
   let (directory, carbon) = carbon();
-  register_script(&carbon, "jots");
+  register_script(&carbon, "jots", &[]);
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
   on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": "jots"})).unwrap();
@@ -48,7 +48,7 @@ fn the_caller_decides_what_a_failed_call_means() {
 #[test]
 fn an_op_refused_on_its_first_run_undoes_its_calls_and_none_of_them_is_published() {
   let (_directory, carbon) = replicated();
-  register_script(&carbon, "jots");
+  register_script(&carbon, "jots", &[]);
   let identity = crate::testing::found(&carbon, "alice", &["notes", "jots"]);
   let called = awaited(|answer| carbon.call(Some(&identity.personal), Some(&identity.id), "POST [notes]/run", json!({"do": [{"callsync": "POST [jots]/run", "input": {"do": [{"insert": "j"}]}}, {"fail": "no"}]}), answer));
   assert_eq!(called.unwrap_err().status, 409);

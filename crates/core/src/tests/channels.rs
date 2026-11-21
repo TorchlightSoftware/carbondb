@@ -47,7 +47,7 @@ fn reports_the_status_of_a_channel_or_one_of_its_services_for_the_identity_actin
 #[test]
 fn names_a_service_it_creates_and_resolves_calls_to_it() {
   let (directory, carbon) = carbon();
-  crate::testing::register_script(&carbon, "jots");
+  crate::testing::register_script(&carbon, "jots", &[]);
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
   let named = on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": "scratch", "package": "jots"})).unwrap();
@@ -77,7 +77,7 @@ fn a_channel_names_a_service_only_on_carbons_signed_word() {
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
   let notes = service(&carbon, &room, "notes");
-  let claimed = json!({"name": "copy", "space": notes.id, "package": "notes", "version": "notes-v1", "signature": "00"});
+  let claimed = json!({"name": "copy", "space": notes.id, "package": "notes", "version": "notes-v1", "calls": [], "signature": "00"});
   let refused = on(&carbon, &room, &identity, "POST [channel]/services", claimed).unwrap_err();
   assert_eq!((refused.status, refused.message.as_str()), (403, "POST [channel]/services records only what [@carbon] signed with the op's device key"));
   let listed = on(&carbon, &identity.channel, &identity, "POST [identity]/devices", json!({"pubkey": "b2", "name": "Laptop", "signature": "00"})).unwrap_err();

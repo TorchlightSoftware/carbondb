@@ -2,9 +2,10 @@
 //! itself; the builtin packages `[channel]` and `[identity]`; and the app
 //! services the runtime registers at startup. A service is its name, whether
 //! it is local (`[@name]`, run once on this device) or replicated, its
-//! version, its `sql` binding, the time every call to it must settle within,
-//! the effects it makes again on every run, the `setup` that sets up its
-//! schema, and its entry point. Each space runs one service; CarbonDB routes a
+//! version, its `sql` binding, its quota, the work each call to it may do
+//! (`quota`), the other services it calls, how long each of its side effects
+//! may take, the effects it makes again on every run, the `setup` that sets
+//! up its schema, and its entry point. Each space runs one service; CarbonDB routes a
 //! call to that service's entry point, which routes method and resource itself.
 //!
 //! Every service but `[@carbon]` is a package, a component the WASM host runs
@@ -14,6 +15,7 @@
 //! only once its component has compiled: until then no space sets it up.
 
 pub mod carbon;
+pub mod quota;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,6 +27,7 @@ use serde_json::json;
 use crate::error::{Result, bad_request, conflict, not_found};
 use crate::calls::service_call::ServiceCall;
 use crate::{Db, HandlerContext};
+use quota::Quota;
 
 // The packages CarbonDB ships, embedded in the library as the components
 // `scripts/build-components` built and packaged from `crates/services/`. Each
@@ -32,8 +35,37 @@ use crate::{Db, HandlerContext};
 // CarbonDB agree whenever a builtin is unchanged.
 pub const BUILTINS: [(&str, &[u8]); 2] = [("channel", include_bytes!("../../builtins/channel.wasm")), ("identity", include_bytes!("../../builtins/identity.wasm"))];
 
-// How long a call to a service may take to settle when its service.toml names no timeout.
+// How long a side effect may take to answer when its service.toml names no
+// timeout for it: conservative, so a service that needs longer says so.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(200);
+
+// How long a `fetch` may take when its service.toml names no timeout for it.
+pub const DEFAULT_FETCH_TIMEOUT: Duration = Duration::from_millis(2000);
+
+// How long each of a service's side effects may take to answer, by name: what
+// its service.toml names, or the core's default for the effect.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Timeouts(BTreeMap<String, Duration>);
+
+impl Timeouts {
+  // From the milliseconds a service.toml names, by effect.
+  pub fn of(named: BTreeMap<String, u64>) -> Timeouts {
+    Timeouts(named.into_iter().map(|(name, milliseconds)| (name, Duration::from_millis(milliseconds))).collect())
+  }
+
+  // The same timeouts, with one effect's set.
+  pub fn with(mut self, effect: &str, timeout: Duration) -> Timeouts {
+    self.0.insert(effect.to_string(), timeout);
+    self
+  }
+
+  pub fn of_effect(&self, effect: &str) -> Duration {
+    self.0.get(effect).copied().unwrap_or(match effect {
+      "fetch" => DEFAULT_FETCH_TIMEOUT,
+      _ => DEFAULT_TIMEOUT,
+    })
+  }
+}
 
 // How long each space of a service may take to start when its service.toml names no time.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_millis(10000);
@@ -55,8 +87,14 @@ pub struct Service {
   // The hash of the package that handles its calls, which every op on it carries.
   pub version: String,
   pub binding: Option<String>,
-  // Every top-level call to it must settle within this, or it is settled with a timeout.
-  pub timeout: Duration,
+  // The work each call to it may do, counted the same on every device.
+  pub quota: Quota,
+  // The other services it calls, by the names a channel gives them: a call to
+  // any other is refused, and a channel's services and what they call form a
+  // graph with no cycle (`carbondb_svc_channel::calls`).
+  pub calls: Vec<String>,
+  // How long each of its side effects may take to answer.
+  pub timeouts: Timeouts,
   // The effects it makes again on every run of an op, by name; every other is
   // made on an op's first run only.
   pub always: Vec<String>,
@@ -64,7 +102,7 @@ pub struct Service {
   // they are ready; none, ready once set up.
   pub health: Option<String>,
   // How long each of its spaces may take to start: its package compiling, its
-  // setup and its health check. Its calls' own deadlines start once it has.
+  // setup and its health check.
   pub startup: Duration,
   pub setup: Setup,
   // Every service but `[@carbon]` sees its service call only as a handler context.
@@ -72,12 +110,14 @@ pub struct Service {
 }
 
 impl Service {
-  pub fn replicated(name: &str, version: &str, binding: Option<&str>, timeout: Duration, setup: Setup, entry: Entry) -> Service {
+  pub fn replicated(name: &str, version: &str, binding: Option<&str>, timeouts: Timeouts, setup: Setup, entry: Entry) -> Service {
     Service {
       name: name.into(),
       version: version.into(),
       binding: binding.map(str::to_string),
-      timeout,
+      quota: quota::DEFAULT_QUOTA,
+      calls: vec![],
+      timeouts,
       always: vec![],
       health: None,
       startup: DEFAULT_STARTUP_TIMEOUT,
@@ -162,11 +202,6 @@ impl Services {
   }
 }
 
-// A service's timeout, from the milliseconds its service.toml names.
-pub(crate) fn timeout(milliseconds: Option<u64>) -> Duration {
-  milliseconds.map_or(DEFAULT_TIMEOUT, Duration::from_millis)
-}
-
 // The version of an op made on this device for a service it does not run. No
 // handler sees it: the op is refused when its turn comes, which also keeps it
 // from running again and from being published.
@@ -186,7 +221,7 @@ mod tests {
   }
 
   fn replicated(name: &str, binding: Option<&str>) -> Service {
-    Service::replicated(name, "v1", binding, DEFAULT_TIMEOUT, Rc::new(|_: Rc<dyn Db>| Ok(())), Rc::new(|_| {}))
+    Service::replicated(name, "v1", binding, Timeouts::default(), Rc::new(|_: Rc<dyn Db>| Ok(())), Rc::new(|_| {}))
   }
 
   #[test]
@@ -213,6 +248,15 @@ mod tests {
     assert_eq!((services.find("chat").is_some(), services.is_compiling("chat")), (true, false));
     services.compiled("crm", &Err(bad_request("not a component")));
     assert_eq!((services.find("crm").is_none(), services.is_compiling("crm")), (true, false));
+  }
+
+  #[test]
+  fn an_effect_takes_its_named_timeout_or_the_cores_default_for_it() {
+    let timeouts = Timeouts::of(BTreeMap::from([("call".to_string(), 500)]));
+    let cases = [("call", 500), ("fetch", 2000), ("create", 200)];
+    for (effect, milliseconds) in cases {
+      assert_eq!(timeouts.of_effect(effect), Duration::from_millis(milliseconds), "{effect}");
+    }
   }
 
   #[test]

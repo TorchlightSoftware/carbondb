@@ -17,9 +17,18 @@ A channel names the services that work together, and holds the people given acce
 Only the core creates spaces, as steps of `[@carbon]`'s own ops, which run once, on this device, and are never replayed. A new space's id is p2panda's when this device syncs, and derived from the op single-node; peers read it from the channel's own ops that name it.
 
 1. `POST [@carbon]/channel` runs on the handle of the channel the new one nests in. It takes a `name`, shared with members, and an optional `kind`. The core creates the new channel's space, then `POST [channel]/ref` points to it from this channel, deriving a slug from the name, adding `-N` when that slug is taken among refs of its kind (an optional `slug` overrides it), and `POST [channel]/origin` writes its kind, name and manage list as its first op. The origin repeats the ref's fields because the channel's members may not be able to read the channel it was created from. It answers the ref.
-2. `POST [@carbon]/services` adds a service: `[name]`, running `package`, a package registered on this device, which defaults to the name. The core creates its space, then `POST [channel]/services` records the entry: name, space, package and version, signed with the op's device key. `[channel]` names a service only with that signature, which only `[@carbon]` can make, since only the core holds device keys; every replica checks it against the op's device. A name the channel already uses, or `channel`, is refused with a 409; a package this device has not registered, with a 404 naming it. A manager may add services at any time.
+2. `POST [@carbon]/services` adds a service: `[name]`, running `package`, a package registered on this device, which defaults to the name. The core creates its space, then `POST [channel]/services` records the entry: name, space, package, version and the services its package says it calls, signed with the op's device key. `[channel]` names a service only with that signature, which only `[@carbon]` can make, since only the core holds device keys; every replica checks it against the op's device. A name the channel already uses, or `channel`, is refused with a 409, as is a service whose calls would close a cycle (see [Calls between services](#calls-between-services)); a package this device has not registered, with a 404 naming it. A manager may add services at any time.
 
 When a `[@carbon]` op creating a channel or a service fails, the core deletes the spaces it created and stops following their p2panda spaces. Once it has succeeded, the ops naming them stay like any other.
+
+## Calls between services
+
+A service may wait on a service it calls: on the answer through `call`, or, through `callsync`, for it to catch up. So that no wait ever comes back around to the service waiting:
+
+- **A service declares the services it calls,** reads and writes alike, in its `service.toml`: `calls = ["roles", "ledger"]`, by the names a channel gives them, which are the names its calls use. A call to any other is refused with a 400, the same on every device, since an op runs only with its own service's version. A service calls itself, inside its own op, without declaring it; `[@carbon]`, the core, calls and is called without, since it calls only the builtins and the stores it creates.
+- **A channel's services and what they call form a graph with no cycle.** `[channel]` records each service's calls as it names it, and refuses with a 409 a service whose calls would close a cycle, naming it in `details.cycle`, such as `["audit", "books", "ledger", "audit"]`. A name the channel does not name yet adds nothing until it does; naming it then is checked the same way. Because it is a step of the shared order, every replica refuses the same service.
+
+The core: `declares` in `crates/core/src/calls/service_call.rs`; the graph in `crates/services/channel/src/calls.rs`.
 
 ## Rules on `[channel]`
 

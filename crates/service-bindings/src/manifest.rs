@@ -5,7 +5,12 @@
 //!
 //! ```toml
 //! name = "space"     # its canonical name; the name a host registers it under overrides it
-//! timeout = 200      # milliseconds every call to it must settle within; the core defaults it
+//! quota = 20         # the work each call to it may do, in milliseconds of work on the
+//!                    # reference machine, counted the same on every device; the core defaults it
+//! calls = ["roles"]  # the other services it calls, through `call` or `callsync`, reads and
+//!                    # writes alike, by the names a channel gives them; a channel's services
+//!                    # and what they call form a graph with no cycle, and the core refuses a
+//!                    # call to a service not named here
 //! health = "/health" # a GET each of its spaces answers once set up; it is ready when the GET
 //!                    # answers without an error, and ready once set up when it names none
 //! startup_timeout = 10000 # milliseconds each of its spaces may take to start: compiling its
@@ -17,6 +22,7 @@
 //! [effects.fetch]
 //! replicate = "never" # an effect it makes: "never", the default, makes it on an op's first
 //!                     # run only and replays its recorded output; "always" makes it on every run
+//! timeout = 2000      # milliseconds it may take to answer; the core defaults it per effect
 //! ```
 //!
 //! An effect left out of the manifest takes the defaults. A setting or a value
@@ -38,7 +44,9 @@ use crate::hash::to_hex;
 pub struct Manifest {
   pub name: String,
   #[serde(default)]
-  pub timeout: Option<u64>,
+  pub quota: Option<u64>,
+  #[serde(default)]
+  pub calls: Vec<String>,
   #[serde(default)]
   pub health: Option<String>,
   #[serde(default)]
@@ -55,6 +63,8 @@ pub struct Manifest {
 pub struct Effect {
   #[serde(default)]
   pub replicate: Replicate,
+  #[serde(default)]
+  pub timeout: Option<u64>,
 }
 
 // Whether an effect is made again on every run of an op on every replica, or
@@ -80,6 +90,9 @@ impl Manifest {
     if manifest.sql.len() > 1 {
       return Err("A service declares at most one sql binding, since its tables, op log and results share one file".into());
     }
+    if let Some(name) = manifest.calls.iter().find(|name| name.is_empty() || name.starts_with('@') || name.contains(['[', ']', '/'])) {
+      return Err(format!("A service calls other services by the names a channel gives them, such as \"roles\", not \"{name}\"; `[@carbon]` needs no naming"));
+    }
     if manifest.health.as_ref().is_some_and(|path| !path.starts_with('/')) {
       return Err("A service's health check is a path on it, starting with /, such as \"/health\"".into());
     }
@@ -100,6 +113,11 @@ impl Manifest {
   // The effects it makes again on every run, by name.
   pub fn replicated_always(&self) -> Vec<String> {
     self.effects.iter().filter(|(_, effect)| effect.replicate == Replicate::Always).map(|(name, _)| name.clone()).collect()
+  }
+
+  // The milliseconds each effect it names a timeout for may take, by name.
+  pub fn effect_timeouts(&self) -> BTreeMap<String, u64> {
+    self.effects.iter().filter_map(|(name, effect)| effect.timeout.map(|timeout| (name.clone(), timeout))).collect()
   }
 }
 
@@ -154,16 +172,21 @@ mod tests {
   use super::*;
 
   #[test]
-  fn reads_a_name_a_timeout_and_at_most_one_sql_binding_by_name() {
-    let manifest = Manifest::parse("name = \"space\"\ntimeout = 50\n[[sql]]\nbinding = \"db\"\n").unwrap();
-    assert_eq!(manifest, Manifest { name: "space".into(), timeout: Some(50), health: None, startup_timeout: None, sql: vec![Sql { binding: "db".into() }], effects: BTreeMap::new() });
+  fn reads_a_name_a_quota_the_services_it_calls_and_at_most_one_sql_binding_by_name() {
+    let manifest = Manifest::parse("name = \"space\"\nquota = 50\ncalls = [\"roles\"]\n[[sql]]\nbinding = \"db\"\n").unwrap();
+    assert_eq!(manifest, Manifest { name: "space".into(), quota: Some(50), calls: vec!["roles".into()], health: None, startup_timeout: None, sql: vec![Sql { binding: "db".into() }], effects: BTreeMap::new() });
     assert_eq!(manifest.binding(), Some("db"));
     let bare = Manifest::parse("name = \"carbon\"\n").unwrap();
-    assert_eq!((bare.timeout, bare.binding()), (None, None));
+    assert_eq!((bare.quota, bare.binding()), (None, None));
     let refused = [
       "",
       "name = \"space\"\nvars = {}\n",
-      "name = \"space\"\ntimeout = \"200ms\"\n",
+      "name = \"space\"\nquota = \"20ms\"\n",
+      "name = \"space\"\ntimeout = 200\n",
+      "name = \"space\"\ncalls = \"roles\"\n",
+      "name = \"space\"\ncalls = [\"@carbon\"]\n",
+      "name = \"space\"\ncalls = [\"[roles]\"]\n",
+      "name = \"space\"\n[effects.call]\ntimeout = \"200ms\"\n",
       "name = \"space\"\n[[sql]]\nbinding = \"db\"\nmigrations_dir = \"migrations\"\n",
       "name = \"space\"\n[[sql]]\nbinding = \"a\"\n[[sql]]\nbinding = \"b\"\n",
       "name = \"space\"\n[effects.fetch]\nreplicate = \"sometimes\"\n",
@@ -182,11 +205,12 @@ mod tests {
   }
 
   #[test]
-  fn reads_each_effect_and_whether_it_is_made_again_on_every_run() {
-    let manifest = Manifest::parse("name = \"chat\"\n[effects.fetch]\nreplicate = \"always\"\n[effects.call]\n[effects.mail]\nreplicate = \"never\"\n").unwrap();
+  fn reads_each_effect_whether_it_is_made_again_on_every_run_and_its_timeout() {
+    let manifest = Manifest::parse("name = \"chat\"\n[effects.fetch]\nreplicate = \"always\"\ntimeout = 5000\n[effects.call]\ntimeout = 500\n[effects.mail]\nreplicate = \"never\"\n").unwrap();
     let settings: Vec<(&str, Replicate)> = manifest.effects.iter().map(|(name, effect)| (name.as_str(), effect.replicate)).collect();
     assert_eq!(settings, [("call", Replicate::Never), ("fetch", Replicate::Always), ("mail", Replicate::Never)]);
     assert_eq!(manifest.replicated_always(), ["fetch"]);
+    assert_eq!(manifest.effect_timeouts(), BTreeMap::from([("call".to_string(), 500), ("fetch".to_string(), 5000)]));
   }
 
   #[test]

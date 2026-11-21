@@ -1,6 +1,6 @@
 # CarbonDB first draft: implementation notes
 
-Status: agreed — single-node built (build steps 1 and 2): the whole app interface, each service with its own SQLite file, op log and results, channels naming their services, calls between services and other effects made once and recorded on the op's log row, `fetch`, watches, every service a WebAssembly component, and each service's lifecycle and deadlines, explained in [docs/](../docs/); rewind and replay built on a single device (step 4, first half), in [docs/replication.md](../docs/replication.md); the HTTP adapter (step 3) is app code, not built; p2panda sync's first milestone, an identity's devices enrolling and syncing, built and explained in [docs/sync.md](../docs/sync.md); what follows in [p2panda-sync.md](p2panda-sync.md)
+Status: agreed — single-node built (build steps 1 and 2): the whole app interface, each service with its own SQLite file, op log and results, channels naming their services, calls between services and other effects made once and recorded on the op's log row, `fetch`, watches, every service a WebAssembly component, and each service's lifecycle, quotas and timeouts, explained in [docs/](../docs/); rewind and replay built on a single device (step 4, first half), in [docs/replication.md](../docs/replication.md); the HTTP adapter (step 3) is app code, not built; p2panda sync's first milestone, an identity's devices enrolling and syncing, built and explained in [docs/sync.md](../docs/sync.md); what follows in [p2panda-sync.md](p2panda-sync.md)
 
 This is everything we agreed that the code has to honour, gathered in one place for whoever builds the first draft. The numbered stories say what a person cannot do yet, [docs/services.md](../docs/services.md) lists the builtin calls, and [oplog-examples.md](oplog-examples.md) shows them in use. This file covers what happens underneath. Where older notes disagree with it, this file wins.
 
@@ -20,7 +20,7 @@ The hello world is create a channel, add [chat] to it, post, edit, delete, list 
 - **Setup:** an app's `main()` loads CarbonDB with its TOML config, registers each service with `carbon.services.add(name, impl)`, where `impl` is the service's exported module (its `manifest`, `setup` and `calls`), and gets the `carbon` handle. Whether it runs single-node or replicated is a config setting, so switching is a config change, not a refactor of the app.
 - **Handles:** one per channel, reached through refs from `carbon` (see [docs/channels.md](../docs/channels.md#reaching-channels-refs-and-handles)).
 - **`call(key, input)`:** runs the handler of the service the channel names in the key and resolves with its result, or rejects with a service error. A GET answers at once; a write once this device has applied it and the watches its commit owes a run have run again.
-- **Timeouts:** every call must settle within its service's `timeout`, or it rejects with a `504`.
+- **Quota and timeouts:** every call does as much work as its service's `quota` allows, or rejects with a `422`, the same on every device; each side effect answers within its timeout, or with a `504` (see [lifecycle.md](../docs/lifecycle.md#quota-and-timeouts)).
 - **`watch(key, fn)`:** re-runs a GET and hands `fn` the result after each commit that touched what it read, and returns a function that stops it.
 - **Service errors:** a rejection carries an HTTP-style status, a code and details, preserved across the core boundary (see [Service errors](#service-errors)).
 - **Handlers** receive `path`, `input`, `env` (the service's `sql` binding, under the name its `service.toml` gives it), `call` and `effect`, and `op` when the call writes. `op` carries the key, path, input, the verified author and device as plain data, the time, `id()` and `random()`. `call(key, input)` makes a call inside this one, or to another service the channel names, as a message (see [Applying an op](#applying-an-op)); `effect(name, input)` makes any other effect.
@@ -137,12 +137,12 @@ The steps for each op:
 4. When the entry point settles it with a value, the core records the op's result and its effects, and commits, taking the session's changeset, which it keeps with the result. When it settles with an error, or its deadline passes first, the core rolls back and records the op's result as refused, with its error, and its effects.
 5. The core keeps every watch: a GET, the tables it read, and when it must run again after a commit that changed one of them, or after its service stops or resumes. A write from the app is answered once the watches its commit owes a run have run again: those that read a table it wrote, and those in flight when it landed, which are judged when they answer. A GET from the app answers at once. The runtime only registers watches and hands each answer to the app, and apps get no separate event API.
 
-Timeouts and refusals:
+Quotas and refusals:
 
 - A call refused on the author's device is not published.
 - A rejection on a later replica leaves the op in the log; its result records the refusal, on that device only, and `[@error]` reads it (see [rejected after merge](backlog/rejected-after-merge.md)).
 - Every op stays in the log, so no data is lost. Each service gets a standard op history interface for finding a culprit op, such as a destructive offline edit, and reverting it. A revert is a new compensating op.
-- A handler that overruns a timeout rolls back. Each service names its timeout in its `service.toml`, 200ms by default, and one deadline covers a call and the calls it makes. The core has no timers, so the host schedules the deadline, and the core settles the call with a `504` when it passes and drops its handler's later answer. A local call is then refused and never published. A synced op is not recorded as rejected, because a timeout differs between replicas, so the service pauses, reports the error and retries. Not built.
+- A handler that does more work than its service's `quota` allows rolls back, refused with a `422` on every replica alike, since the work is counted, not timed. Only side effects are timed: a `call` past its caller's timeout for it is answered with a `504`, recorded like any other answer, and the op it posted is refused on its first run and never published (see [lifecycle.md](../docs/lifecycle.md#quota-and-timeouts)).
 
 System failures:
 

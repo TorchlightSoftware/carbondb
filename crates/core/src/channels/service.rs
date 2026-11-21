@@ -68,16 +68,14 @@ pub struct ServiceStore {
   // Its service, once set up here; until then its ops wait.
   service: RefCell<Option<Rc<Service>>>,
   pub(crate) op_writer: OpWriter,
-  // The callers waiting on an op's result, by op hash, and the deadline each
-  // was taken under. An op resumed from the log has none.
+  // The callers waiting on an op's result, by op hash, and the deadline of
+  // each another service's `call` effect posted. An op resumed from the log
+  // has neither.
   waiting_ops: RefCell<HashMap<String, Reply>>,
   deadlines: RefCell<HashMap<String, Rc<Deadline>>>,
   // The ops whose callers' deadlines passed before they ran, with the 504
   // their callers got: each is refused with it when its turn comes.
   expired: RefCell<HashMap<String, ServiceError>>,
-  // The stores whose ops wait on an op, by op hash, when another service's
-  // call posted it: a write it posts back into one of them would wait forever.
-  awaiting: RefCell<HashMap<String, Vec<String>>>,
   run_state: RefCell<RunState>,
   // Whether pending ops are being applied further up the stack, since an op
   // can settle while it is being started.
@@ -135,7 +133,6 @@ impl ServiceStore {
       waiting_ops: RefCell::default(),
       deadlines: RefCell::default(),
       expired: RefCell::default(),
-      awaiting: RefCell::default(),
       run_state: RefCell::new(RunState::Idle),
       draining: Cell::new(false),
       reconsidering: RefCell::default(),
@@ -161,11 +158,6 @@ impl ServiceStore {
   // The reads waiting, taken, to go on or wait again.
   pub(crate) fn waiting_to_read(&self) -> Vec<(Reading, CaughtUp)> {
     std::mem::take(&mut *self.waiting_reads.borrow_mut())
-  }
-
-  // Whether an op of another store is waiting here to read.
-  pub(crate) fn holds_a_read_by(&self, store: &str) -> bool {
-    self.waiting_reads.borrow().iter().any(|(reading, _)| reading.store == store)
   }
 
   // Whether it runs `[@carbon]`.
@@ -204,13 +196,12 @@ impl ServiceStore {
     matches!(*self.run_state.borrow(), RunState::Applying { .. })
   }
 
-  // Wait for an op's result, posted under `deadline` by a call that the ops
-  // of these spaces wait on.
-  pub(crate) fn wait_for(&self, op: &str, awaiting: Vec<String>, reply: Reply, deadline: Rc<Deadline>) {
+  // Wait for an op's result, under `deadline` when another service's `call`
+  // effect posted it.
+  pub(crate) fn wait_for(&self, op: &str, reply: Reply, deadline: Option<Rc<Deadline>>) {
     self.waiting_ops.borrow_mut().insert(op.to_string(), reply);
-    self.deadlines.borrow_mut().insert(op.to_string(), deadline);
-    if !awaiting.is_empty() {
-      self.awaiting.borrow_mut().insert(op.to_string(), awaiting);
+    if let Some(deadline) = deadline {
+      self.deadlines.borrow_mut().insert(op.to_string(), deadline);
     }
   }
 
@@ -240,11 +231,6 @@ impl ServiceStore {
     self.expired.borrow_mut().remove(op)
   }
 
-  // The spaces whose ops wait on an op, as it begins.
-  pub(crate) fn awaiting(&self, op: &str) -> Vec<String> {
-    self.awaiting.borrow_mut().remove(op).unwrap_or_default()
-  }
-
   // Answer whoever waits on an op's result.
   pub(crate) fn answer(&self, op: &str, settled: Result<Settled>) {
     self.deadlines.borrow_mut().remove(op);
@@ -268,7 +254,7 @@ impl ServiceStore {
   // only while it initializes, so no op is applying.
   pub fn set_up(self: &Rc<Self>, service: &Rc<Service>) -> Result<()> {
     self.store.write(|store| {
-      let binding = Rc::new(DbBinding { space: Rc::clone(self), window: CallWindow { service: true, op: None }, open: Cell::new(true) });
+      let binding = Rc::new(DbBinding { space: Rc::clone(self), window: CallWindow { service: true, op: None, account: None }, open: Cell::new(true) });
       let initialized = (service.setup)(Rc::clone(&binding) as Rc<dyn Db>);
       binding.open.set(false);
       initialized?;
@@ -340,7 +326,7 @@ mod tests {
   }
 
   fn service(name: &str, schema: &'static str) -> Rc<Service> {
-    Rc::new(Service::replicated(name, "v1", Some("db"), crate::services::DEFAULT_TIMEOUT, Rc::new(move |db: Rc<dyn Db>| db.run(schema, &[]).map(|_| ())), Rc::new(|_| {})))
+    Rc::new(Service::replicated(name, "v1", Some("db"), crate::services::Timeouts::default(), Rc::new(move |db: Rc<dyn Db>| db.run(schema, &[]).map(|_| ())), Rc::new(|_| {})))
   }
 
   #[test]

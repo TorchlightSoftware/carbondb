@@ -12,6 +12,7 @@
 //! before it is answered, so the row records all of it.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -22,6 +23,7 @@ use serde_json::Value;
 
 use crate::error::{Result, ServiceError, bad_request};
 use crate::calls::service_call::ServiceCall;
+use crate::ops::effects::timed;
 use crate::Reply;
 
 // An outgoing request, as an op's row records it.
@@ -81,7 +83,8 @@ fn pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
 // Make the request in the input, answering its whole response. The request
 // runs wherever the host's network runs; its answer comes back to the core's
 // thread as a task there.
-pub(crate) fn fetch_effect(caller: Rc<ServiceCall>, input: Value, reply: Reply) {
+pub(crate) fn fetch_effect(caller: Rc<ServiceCall>, input: Value, timeout: Duration, reply: Reply) {
+  let reply = timed(caller.carbon(), "fetch", timeout, reply);
   let request = serde_json::from_value::<Request>(input).map_err(|error| bad_request(format!("A fetch is {{method, url, headers, body}}: {error}"))).and_then(Request::into_http);
   let request = match request {
     Ok(request) => request,

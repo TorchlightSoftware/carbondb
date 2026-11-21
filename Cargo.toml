@@ -17,7 +17,7 @@ carbondb = { path = "crates/core", version = "0.1.0" }
 carbondb-service-bindings = { path = "crates/service-bindings", version = "0.1.0" }
 carbondb-svc-channel = { path = "crates/services/channel" }
 carbondb-svc-identity = { path = "crates/services/identity" }
-rusqlite = { version = "=0.39.0", features = ["bundled", "hooks", "functions", "session"] }
+rusqlite = { version = "=0.39.0", features = ["bundled", "hooks", "functions", "session", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

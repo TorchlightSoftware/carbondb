@@ -1,19 +1,23 @@
 //! Consistent reads across services in a channel: a `callsync` read answers
 //! each row as it stood at the reader's place, whatever order the service read
 //! applied its ops in; it waits only for the service it reads; it refuses to
-//! read more than one row by key; and an op placed before the reader that
-//! changes a row it read runs it again (stories/backlog/consistent-channel-reads.md).
+//! read more than one row by key; an op placed before the reader that changes
+//! a row it read runs it again; a reader of a stopped service stops with it
+//! and resumes with it; and a service calls only those it declares
+//! (docs/replication.md).
 
 use super::*;
 use crate::testing::{hung, register_script};
 
-// A room running `[roles]`, `[books]` and `[ledger]` beside `[notes]`.
+// A room running `[roles]`, `[ledger]`, which reads it, and `[books]`, which
+// reads both, beside `[notes]`.
 fn books_and_roles() -> (tempfile::TempDir, Rc<crate::Carbon>, Rc<crate::ServiceStore>, Rc<crate::ServiceStore>) {
   let (directory, carbon) = carbon();
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
-  for name in ["roles", "books", "ledger"] {
-    register_script(&carbon, name);
+  let calls: [(&str, &[&str]); 3] = [("roles", &[]), ("ledger", &["roles"]), ("books", &["roles", "ledger"])];
+  for (name, calls) in calls {
+    register_script(&carbon, name, calls);
     on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": name})).unwrap();
   }
   let (roles, books) = (service(&carbon, &room, "roles"), service(&carbon, &room, "books"));
@@ -106,22 +110,20 @@ fn a_reader_waits_only_for_the_service_it_reads_to_apply_the_ops_before_its_plac
   assert_eq!(outcomes(&books), vec![Err(409)], "then reads Sarah's role as of its place, revoked");
 }
 
-// `[books]`' entry at 10 waits to read `[roles]` until its op at 5 applies;
-// that op writes into `[books]`, where it would queue behind the entry
-// waiting on it. The write is refused at once instead, and the entry goes on.
+// `[roles]` declares no calls, so its op at 5 writing into `[books]`, which
+// reads it, is refused the same on every device, rather than queuing behind
+// `[books]`' entry waiting on it; the entry goes on.
 #[test]
-fn a_write_into_a_store_whose_op_waits_to_read_the_writer_is_refused_at_once() {
+fn a_call_to_a_service_the_caller_does_not_declare_is_refused_on_every_device() {
   let (_directory, carbon, roles, books) = books_and_roles();
   arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
-  arrives(&carbon, &roles, json!([{"hang": true}]), 3);
   arrives(&carbon, &roles, json!([{"call": "POST [books]/run", "input": {"do": [{"insert": "from roles"}]}}]), 5);
   arrives(&carbon, &books, entry(), 10);
-  assert_eq!(outcomes(&books), vec![Err(0)], "the entry waits for the ops placed before it");
-  for busy in hung() {
-    busy.settle(Ok(json!([]))).unwrap();
-  }
-  assert_eq!(outcomes(&roles), vec![Ok(()), Ok(()), Err(508)], "the write back into [books] would wait for itself");
+  assert_eq!(outcomes(&roles), vec![Ok(()), Err(400)]);
   assert_eq!(outcomes(&books), vec![Ok(())]);
+  let refused = results::of(roles.store(), &entries(&roles)[1].hash).unwrap();
+  let Some(Outcome::Refused { error, .. }) = refused else { panic!("refused") };
+  assert_eq!(error.message, "[roles] calls POST [books]/run, but its service.toml does not name [books] in `calls`");
 }
 
 // `[roles]` is applying an op placed after `[books]`' entry, which holds its
@@ -139,4 +141,74 @@ fn a_read_is_recorded_as_it_ends_while_the_store_read_is_applying_an_op() {
   for busy in hung() {
     busy.settle(Ok(json!([]))).unwrap();
   }
+}
+
+// Fill a store's file, so its next op that writes much meets a full disk, a
+// system failure that stops it; and free it again.
+fn fill(space: &crate::ServiceStore) {
+  let pages = space.store().get("PRAGMA page_count", &[]).unwrap()["page_count"].clone();
+  space.store().run_batch(&format!("PRAGMA max_page_count = {pages}")).unwrap();
+}
+
+fn free(space: &crate::ServiceStore) {
+  space.store().run_batch("PRAGMA max_page_count = 1073741823").unwrap();
+}
+
+// A role too long for a full disk.
+fn large_role() -> Value {
+  role("bob", &"x".repeat(64 * 1024))
+}
+
+fn stopped_by(space: &crate::ServiceStore) -> Option<Value> {
+  match space.run_state() {
+    crate::RunState::Stopped { error } => error.details.map(|details| details["stopped"].clone()),
+    _ => None,
+  }
+}
+
+// `[roles]` stopped on a full disk: `[ledger]`'s entry reads it, so
+// `[ledger]` stops too, the entry still pending; `[books]`, reading
+// `[ledger]`, stops in turn. Resuming `[roles]` once the disk is freed
+// resumes them all, and the entries apply.
+#[test]
+fn a_reader_of_a_stopped_service_stops_with_it_its_op_pending_and_resumes_with_it() {
+  let (_directory, carbon, roles, books) = books_and_roles();
+  let ledger = service(&carbon, &books.channel.id, "ledger");
+  arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
+  fill(&roles);
+  arrives(&carbon, &roles, large_role(), 5);
+  assert!(matches!(roles.run_state(), crate::RunState::Stopped { .. }));
+
+  arrives(&carbon, &ledger, entry(), 10);
+  assert_eq!((stopped_by(&ledger), outcomes(&ledger)), (Some(json!(roles.id)), vec![Err(0)]), "stopped by [roles], its entry pending");
+  let refused = call_now(&carbon, &ledger, &crate::Actor::default(), "GET [ledger]/texts", Value::Null).unwrap_err();
+  assert_eq!((refused.status, refused.code.as_str()), (503, "SERVICE_STOPPED"));
+  arrives(&carbon, &books, json!([{"callsync": "GET [ledger]/run", "input": {"do": [{"get": "entry"}]}}, {"insert": "audited"}]), 12);
+  assert_eq!(stopped_by(&books), Some(json!(ledger.id)), "a reader of a reader stops too");
+
+  free(&roles);
+  carbon.resume(&roles);
+  assert_eq!((outcomes(&roles), outcomes(&ledger), outcomes(&books)), (vec![Ok(()), Ok(())], vec![Ok(())], vec![Ok(())]));
+  assert_eq!(texts(&ledger.store().reader().unwrap()).unwrap(), json!(["entry"]));
+}
+
+// `[books]`' entry already waits to read `[roles]` when `[roles]` stops: the
+// wait ends, and `[books]` stops with it.
+#[test]
+fn a_reader_waiting_on_a_service_that_stops_stops_with_it_and_resumes_with_it() {
+  let (_directory, carbon, roles, books) = books_and_roles();
+  arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
+  arrives(&carbon, &roles, json!([{"hang": true}]), 5);
+  arrives(&carbon, &books, entry(), 10);
+  arrives(&carbon, &roles, large_role(), 7);
+  assert_eq!(outcomes(&books), vec![Err(0)], "the entry waits for [roles]' ops placed before it");
+  fill(&roles);
+  for busy in hung() {
+    busy.settle(Ok(json!([]))).unwrap();
+  }
+  assert_eq!((stopped_by(&books), outcomes(&books)), (Some(json!(roles.id)), vec![Err(0)]));
+
+  free(&roles);
+  carbon.resume(&roles);
+  assert_eq!(outcomes(&books), vec![Ok(())]);
 }

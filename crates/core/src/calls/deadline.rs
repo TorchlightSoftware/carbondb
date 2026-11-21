@@ -1,11 +1,13 @@
-//! A call's deadline: once its space is ready, whatever the call waits on (the
-//! ops ahead of it in the log, its own handler) it settles within its
-//! service's timeout, or with a 504. Its space's startup is bounded on its
-//! own (`crate::channels::lifecycle`), so the deadline begins when the call is taken by
-//! a ready space, or when the space it waits on becomes ready. It follows the
-//! call: while the call waits, passing answers its caller and lets go of it
-//! where it waits; once it runs, passing expires it, rolling an op back.
-//! Answering the call cancels it.
+//! The deadline of a call another service's `call` effect made, a side
+//! effect: once its space is ready, whatever the call waits on (the ops ahead
+//! of it in the log, its own handler) it settles within the caller's timeout
+//! for `call`, or with a 504. Its space's startup is bounded on its own
+//! (`crate::channels::lifecycle`), so the deadline begins when the call is
+//! taken by a ready space, or when the space it waits on becomes ready. It
+//! follows the call: while the call waits, passing answers its caller and lets
+//! go of it where it waits; once it runs, passing expires it, rolling an op
+//! back. Answering the call cancels it. No other call has one: what a call may
+//! do is bounded by its quota (`services::quota`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,13 +37,6 @@ impl Deadline {
   // A deadline for the call `key`, passing `timeout` after it begins.
   pub(crate) fn new(key: String, timeout: Duration) -> Rc<Deadline> {
     Rc::new(Deadline { key, timeout, stage: RefCell::new(Stage::Answered), begun: Cell::new(false), cancel: RefCell::default() })
-  }
-
-  // A deadline begun now, for a call no space start delays.
-  pub(crate) fn arm(carbon: &Carbon, key: String, timeout: Duration) -> Rc<Deadline> {
-    let deadline = Deadline::new(key, timeout);
-    deadline.begin(carbon);
-    deadline
   }
 
   // Begin counting, once: the call's space is ready.

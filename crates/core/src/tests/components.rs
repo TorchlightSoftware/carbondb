@@ -2,7 +2,7 @@
 //! is a fixture component that reports what it sees of its host.
 
 use super::*;
-use crate::testing::{NOTES_TIMEOUT, PROBE, add, afresh, later, probed, until};
+use crate::testing::{PROBE, add, afresh, later, probed, until};
 use crate::wasm::{self, Package};
 use carbondb_service_bindings::manifest::sources;
 use std::path::Path;
@@ -52,7 +52,7 @@ fn a_package_that_does_not_compile_is_refused_once_it_has_tried_and_its_name_lef
 #[test]
 fn a_package_is_a_component_carrying_its_service_toml_and_versioned_by_its_bytes() {
   let package = Package::read(PROBE).unwrap();
-  assert_eq!((package.manifest.name.as_str(), package.manifest.timeout), ("probe", Some(100)));
+  assert_eq!((package.manifest.name.as_str(), package.manifest.effect_timeouts()["call"]), ("probe", 100));
   assert_eq!(package.version, crate::hash::of_bytes(PROBE));
   let refused = [("not a component", b"plain text".to_vec()), ("a component without a service.toml", b"\0asm\x0d\x00\x01\x00".to_vec())];
   for (why, bytes) in refused {
@@ -104,26 +104,37 @@ fn a_trap_refuses_its_op_and_the_next_call_runs_in_a_fresh_instance() {
 }
 
 #[test]
-fn a_component_calls_inside_its_op_and_messages_another_service_and_a_loop_back_is_refused() {
+fn a_component_calls_inside_its_op_and_messages_another_service_it_declares_and_none_calls_it_back() {
   let (_directory, carbon, _timers, identity) = probed();
   let inside = json!({"key": "POST [probe]/note", "input": {"text": "inside"}});
   probe(&carbon, &identity, "POST [probe]/call", inside).unwrap();
   let message = json!({"key": "POST [notes]/run", "input": {"do": [{"insert": "n"}, {"read": true}]}});
   assert_eq!(probe(&carbon, &identity, "POST [probe]/call", message).unwrap(), json!([["n"]]));
   let back = json!({"key": "POST [notes]/run", "input": {"do": [{"call": "POST [probe]/note", "input": {"text": "x"}, "catch": true}]}});
-  assert_eq!(probe(&carbon, &identity, "POST [probe]/call", back).unwrap(), json!([{"error": 508}]));
+  assert_eq!(probe(&carbon, &identity, "POST [probe]/call", back).unwrap(), json!([{"error": 400}]), "[notes] does not declare [probe]");
   assert_eq!(probe(&carbon, &identity, "GET [probe]/notes", Value::Null).unwrap(), json!([{"text": "inside"}]));
 }
 
 #[test]
-fn a_call_that_outlives_its_deadline_abandons_its_instance() {
+fn a_call_a_component_makes_answers_it_with_a_timeout_once_its_own_timeout_for_call_passes() {
   let (_directory, carbon, timers, identity) = probed();
   let waiting = json!({"key": "GET [notes]/hang", "input": null});
   let answer = later(|reply| carbon.call(Some(&identity.personal), Some(&identity.id), "POST [probe]/call", waiting, reply));
   assert!(answer.borrow().is_none());
   assert_eq!(wasm::running(), 1);
-  assert!(timers.delays().contains(&std::time::Duration::from_millis(100)), "the probe's own timeout, beside [notes]' {NOTES_TIMEOUT:?}");
+  assert_eq!(timers.delays(), [std::time::Duration::from_millis(100)], "the probe's own timeout for call, and no deadline on the probe's op");
   timers.run();
   assert_eq!(answer.borrow_mut().take().unwrap().unwrap_err().status, 504);
-  assert_eq!(wasm::running(), 0, "the instance was dropped with its call");
+  assert_eq!(wasm::running(), 0, "the instance answered with what its call got");
+}
+
+// A component that computes forever runs out of its quota, the same on every
+// device, and its op is refused with nothing it wrote; no clock is involved.
+#[test]
+fn a_component_that_computes_forever_is_refused_once_its_quota_is_spent() {
+  let (_directory, carbon, timers, identity) = probed();
+  let spun = probe(&carbon, &identity, "POST [probe]/spin", Value::Null).unwrap_err();
+  assert_eq!((spun.status, spun.code.as_str(), spun.details), (422, "QUOTA_EXCEEDED", Some(json!({"quota": 20}))));
+  assert!(timers.delays().is_empty(), "no deadline");
+  assert_eq!(probe(&carbon, &identity, "GET [probe]/notes", Value::Null).unwrap(), json!([]), "what it wrote rolled back");
 }

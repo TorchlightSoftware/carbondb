@@ -7,8 +7,11 @@
 //! or reaches another device (adding or removing a member, an invitation,
 //! joining, leaving, a change of manage) is an effect. Creating a channel or a
 //! service is the core's, through `[@carbon]`, which then names the new
-//! service here, signed with the op's device key (`signature`).
+//! service here, signed with the op's device key (`signature`), with the
+//! services it calls; one whose calls would close a cycle among the channel's
+//! services is refused (`calls`).
 
+pub mod calls;
 pub mod names;
 
 use std::rc::Rc;
@@ -66,8 +69,8 @@ struct NewRef {
 
 // A service `[@carbon]` created for this channel to name: the name the
 // channel calls it by, its space, the package registered on the device that
-// created it and that package's version, and the signature by the op's
-// device key over them.
+// created it, that package's version and the services its service.toml says
+// it calls, and the signature by the op's device key over them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NewService {
@@ -75,16 +78,19 @@ struct NewService {
   space: String,
   package: String,
   version: String,
+  calls: Vec<String>,
   signature: String,
 }
 
-// A service this channel names: `[name]` resolves to its space.
+// A service this channel names: `[name]` resolves to its space; it calls
+// the services named in `calls`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Named {
   pub name: String,
   pub service: String,
   pub package: String,
   pub version: String,
+  pub calls: Vec<String>,
 }
 
 // The ref a kind and slug name here.
@@ -199,26 +205,36 @@ fn seal(db: &dyn Db) -> Result<Value> {
   Ok(json!({"sealed": true}))
 }
 
-// Name a service `[@carbon]` created, once it shows the op's device signed it.
+// Name a service `[@carbon]` created, once it shows the op's device signed
+// it, unless what it calls would close a cycle among the channel's services.
 fn name_service(context: &dyn HandlerContext) -> Result<Value> {
   let request: NewService = serde_json::from_value(context.input().clone())?;
-  let named = Named { name: request.name, service: request.space, package: request.package, version: request.version };
+  let named = Named { name: request.name, service: request.space, package: request.package, version: request.version, calls: request.calls };
   signature::check(context.op(), "POST [channel]/services", &signed(&named), &request.signature)?;
-  let taken = !context.get("SELECT 1 AS present FROM service WHERE name = ?", &[json!(named.name)])?.is_null();
-  if taken || named.name == "channel" {
+  let existing = services(context)?;
+  if named.name == "channel" || existing.iter().any(|service| service.name == named.name) {
     return Err(conflict(format!("This channel already names a service [{}]", named.name)));
   }
-  context.run("INSERT INTO service (name, space, package, version) VALUES (?, ?, ?, ?)", &[json!(named.name), json!(named.service), json!(named.package), json!(named.version)])?;
+  let graph: calls::Calls = existing.into_iter().map(|service| (service.name, service.calls)).collect();
+  if let Some(cycle) = calls::cycle(&graph, &named.name, &named.calls) {
+    let path = cycle.iter().map(|name| format!("[{name}]")).collect::<Vec<_>>().join(" calls ");
+    return Err(conflict(format!("Naming [{}] would close a cycle of calls among this channel's services: {path}", named.name)).with_details(json!({"cycle": cycle})));
+  }
+  let row = [json!(named.name), json!(named.service), json!(named.package), json!(named.version), json!(json!(named.calls).to_string())];
+  context.run("INSERT INTO service (name, space, package, version, calls) VALUES (?, ?, ?, ?, ?)", &row)?;
   Ok(json!({"name": named.name, "service": named.service, "version": named.version}))
 }
 
 // What `[@carbon]` signs to have a service named: everything the channel records of it.
 pub fn signed(named: &Named) -> Value {
-  json!({"name": named.name, "space": named.service, "package": named.package, "version": named.version})
+  json!({"name": named.name, "space": named.service, "package": named.package, "version": named.version, "calls": named.calls})
 }
 
-fn services(db: &dyn Db) -> Result<Vec<Value>> {
-  db.all("SELECT name, space AS service, package, version FROM service ORDER BY name", &[])
+// The services this channel names, by name.
+fn services(db: &dyn Db) -> Result<Vec<Named>> {
+  let rows = db.all("SELECT name, space, package, version, calls FROM service ORDER BY name", &[])?;
+  let text = |row: &Value, column: &str| row[column].as_str().unwrap_or_default().to_string();
+  rows.iter().map(|row| Ok(Named { name: text(row, "name"), service: text(row, "space"), package: text(row, "package"), version: text(row, "version"), calls: json_column(row, "calls")? })).collect()
 }
 
 // An invitation: p2panda takes an invitation key as a member, and the code

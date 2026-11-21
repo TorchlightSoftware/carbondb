@@ -3,6 +3,12 @@
 //! instance holds only the id of what it runs for, and reaches it through the
 //! table of calls running on the core's thread. Every import runs on that
 //! thread, as the instance is polled there.
+//!
+//! An instance's fuel is its call's account (`services::quota`): every import
+//! first charges the account with what the instance computed since it last
+//! met the core, and hands it back what the account has left, which its
+//! statements' VM steps and the other instances of its call may have spent
+//! meanwhile. An import that waits does so again once it is answered.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -11,18 +17,22 @@ use std::rc::Rc;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use wasmtime::component::{Accessor, ComponentType, Lift, Linker, Lower, ResourceTable};
-use wasmtime::{Result, StoreContextMut};
+use wasmtime::{AsContextMut, Result, StoreContextMut};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use crate::error::{bad_request, internal};
 use crate::calls::service_call::ServiceCall;
+use crate::services::quota::Account;
 use crate::{Db, HandlerContext, Reply, Routing};
 
-// What an instance holds: the id of what it runs for, its closed WASI, and
-// its HTTP, which reaches the outside world only through the core.
+// What an instance holds: the id of what it runs for, its call's account and
+// the fuel it had when it last met the core, its closed WASI, and its HTTP,
+// which reaches the outside world only through the core.
 pub(super) struct Turn {
   running: u64,
+  account: Option<Account>,
+  fuel: u64,
   wasi: WasiCtx,
   http: WasiHttpCtx,
   outside: super::http::Outside,
@@ -30,11 +40,27 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-  // For what is registered as `running`; `op`, the hash and time of the op
-  // a write runs in, seeds its WASI.
-  pub(super) fn new(running: u64, op: Option<(&str, u64)>) -> Turn {
-    Turn { running, wasi: super::wasi::closed(op), http: WasiHttpCtx::new(), outside: super::http::Outside { running }, table: ResourceTable::new() }
+  // For what is registered as `running`, starting with `fuel`, its call's
+  // account's; `op`, the hash and time of the op a write runs in, seeds its WASI.
+  pub(super) fn new(running: u64, op: Option<(&str, u64)>, account: Option<Account>, fuel: u64) -> Turn {
+    Turn { running, account, fuel, wasi: super::wasi::closed(op), http: WasiHttpCtx::new(), outside: super::http::Outside { running }, table: ResourceTable::new() }
   }
+
+  pub(super) fn account(&self) -> Option<&Account> {
+    self.account.as_ref()
+  }
+}
+
+// Charge an instance's call's account with what it computed since it last
+// met the core, and give it what the account has left. `setup` has no account.
+pub(super) fn meter(mut store: impl AsContextMut<Data = Turn>) {
+  let mut store = store.as_context_mut();
+  let Some(account) = store.data().account.clone() else { return };
+  let fuel = store.get_fuel().expect("the engine meters fuel");
+  account.charge(store.data().fuel.saturating_sub(fuel));
+  let left = account.left();
+  store.set_fuel(left).expect("the engine meters fuel");
+  store.data_mut().fuel = left;
 }
 
 impl WasiView for Turn {
@@ -173,8 +199,21 @@ fn ask(id: u64, input: &str, asking: impl FnOnce(Rc<ServiceCall>, Value, Reply))
   answered
 }
 
-async fn answer(answered: oneshot::Receiver<Crossing<String>>) -> Result<(Crossing<String>,)> {
-  Ok((answered.await.unwrap_or_else(|_| Err(internal("The call ended before it answered").to_text())),))
+// An instance meets the core at an import that waits: its computing is
+// charged, and the id of what it runs for returned.
+fn met(accessor: &Accessor<Turn>) -> u64 {
+  accessor.with(|mut access| {
+    meter(&mut access);
+    access.get().running
+  })
+}
+
+// The answer an import that waited gets, once its account is met again: what
+// else its call did meanwhile was charged to it.
+async fn answer(accessor: &Accessor<Turn>, answered: oneshot::Receiver<Crossing<String>>) -> Result<(Crossing<String>,)> {
+  let answer = answered.await.unwrap_or_else(|_| Err(internal("The call ended before it answered").to_text()));
+  accessor.with(|mut access| meter(&mut access));
+  Ok((answer,))
 }
 
 fn running(store: &StoreContextMut<'_, Turn>) -> u64 {
@@ -184,27 +223,37 @@ fn running(store: &StoreContextMut<'_, Turn>) -> u64 {
 // Link the world's host imports.
 pub(super) fn link(linker: &mut Linker<Turn>) -> Result<()> {
   let mut host = linker.instance("carbondb:service/host@0.1.0")?;
-  host.func_wrap("run", |store, (sql, params): (String, String)| Ok((crossing(run(running(&store), &sql, &params)),)))?;
-  host.func_wrap("all", |store, (sql, params): (String, String)| Ok((crossing(all(running(&store), &sql, &params)),)))?;
+  host.func_wrap("run", |mut store, (sql, params): (String, String)| {
+    meter(&mut store);
+    let ran = run(running(&store), &sql, &params);
+    meter(&mut store);
+    Ok((crossing(ran),))
+  })?;
+  host.func_wrap("all", |mut store, (sql, params): (String, String)| {
+    meter(&mut store);
+    let read = all(running(&store), &sql, &params);
+    meter(&mut store);
+    Ok((crossing(read),))
+  })?;
   host.func_wrap("draw", |store, (): ()| Ok((crossing(draw(running(&store))),)))?;
   host.func_wrap("log", |store, (level, message): (Level, String)| {
     log(running(&store), level, &message);
     Ok(())
   })?;
   host.func_wrap_concurrent("call", |accessor: &Accessor<Turn>, (key, input): (String, String)| {
-    let id = accessor.with(|mut access| access.get().running);
+    let id = met(accessor);
     let answered = ask(id, &input, |call, input, reply| HandlerContext::call(call, &key, input, reply));
-    Box::pin(answer(answered))
+    Box::pin(answer(accessor, answered))
   })?;
   host.func_wrap_concurrent("callsync", |accessor: &Accessor<Turn>, (key, input): (String, String)| {
-    let id = accessor.with(|mut access| access.get().running);
+    let id = met(accessor);
     let answered = ask(id, &input, |call, input, reply| HandlerContext::callsync(call, &key, input, reply));
-    Box::pin(answer(answered))
+    Box::pin(answer(accessor, answered))
   })?;
   host.func_wrap_concurrent("effect", |accessor: &Accessor<Turn>, (name, input): (String, String)| {
-    let id = accessor.with(|mut access| access.get().running);
+    let id = met(accessor);
     let answered = ask(id, &input, |call, input, reply| HandlerContext::effect(call, &name, input, reply));
-    Box::pin(answer(answered))
+    Box::pin(answer(accessor, answered))
   })?;
   Ok(())
 }

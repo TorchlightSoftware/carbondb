@@ -95,10 +95,12 @@ pub fn keep_in(directory: &Path) {
 }
 
 // An engine for components, keeping its compiled code in `directory` when
-// given one, and the cache it keeps it in.
+// given one, and the cache it keeps it in. It meters fuel, the work a
+// component computes, which its call's quota pays for (`services::quota`);
+// its epoch only makes a long computation yield to the core's other work.
 pub(super) fn engine(directory: Option<&Path>) -> Result<(Engine, Option<Cache>)> {
   let mut config = Config::new();
-  config.wasm_component_model_async(true).epoch_interruption(true);
+  config.wasm_component_model_async(true).epoch_interruption(true).consume_fuel(true);
   let cache = directory.map(cache).transpose()?;
   config.cache(cache.clone());
   let engine = Engine::new(&config).map_err(|error| internal(format!("Cannot start the WASM host: {error}")))?;

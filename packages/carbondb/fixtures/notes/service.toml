@@ -1,5 +1,5 @@
 name = "notes"
-timeout = 100
+calls = ["roles"]
 
 [[sql]]
 binding = "db"

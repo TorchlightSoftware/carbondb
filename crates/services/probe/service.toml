@@ -1,5 +1,9 @@
 name = "probe"
-timeout = 100
+# The services its tests have it call.
+calls = ["notes"]
 
 [[sql]]
 binding = "db"
+
+[effects.call]
+timeout = 100

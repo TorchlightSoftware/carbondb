@@ -16,6 +16,12 @@
 //! such an effect is made again on every run on every replica, and never
 //! recorded.
 //!
+//! Effects are what a call times: each must answer within the timeout its
+//! service's service.toml names for it, or the core's default for it
+//! (`services::Timeouts`), or it answers with a 504, recorded like any other
+//! output. A `call` hands its timeout to the call it posts, which lets go of
+//! it when it passes (`calls::deadline`); every other effect is `timed`.
+//!
 //! `KNOWN` is the effects this device carries out, by name, and who may ask
 //! for each: `call` and `fetch` any service; `create` (a channel or a
 //! service's store), `sign` (what a service records only on `[@carbon]`'s
@@ -23,14 +29,18 @@
 //! replay on every replica like any other, these effects with them. Any other
 //! effect has no handler here, and fails as unreachable.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 
-use crate::error::{Result, ServiceError, forbidden};
+use crate::carbon::Carbon;
+use crate::error::{Result, ServiceError, forbidden, timed_out};
 use crate::calls::service_call::ServiceCall;
+use crate::services::DEFAULT_TIMEOUT;
 use crate::Reply;
 
 // An effect made on an op's first run: its name, its input and its output.
@@ -140,8 +150,8 @@ pub fn unreachable(what: &str) -> ServiceError {
 }
 
 // How an effect is carried out: given the service call that asks for it, its
-// input, and where to answer.
-pub type Handler = fn(Rc<ServiceCall>, Value, Reply);
+// input, the time it has to answer, and where to answer.
+pub type Handler = fn(Rc<ServiceCall>, Value, Duration, Reply);
 
 // Who may ask for an effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -159,14 +169,35 @@ const KNOWN: [(&str, Asker, Handler); 5] = [
   ("enroll", Asker::Carbon, crate::nodes::pairing::enroll_effect),
 ];
 
-// Carry out an effect, refuse it to a service that may not ask for it, or
-// answer that it cannot be reached from here.
+// Carry out an effect within the time its service gives it, refuse it to a
+// service that may not ask for it, or answer that it cannot be reached from here.
 pub(crate) fn make(call: Rc<ServiceCall>, name: &str, input: Value, reply: Reply) {
   match KNOWN.iter().find(|(known, _, _)| *known == name) {
     Some((_, Asker::Carbon, _)) if !call.call.confined => reply(Err(forbidden(format!("Only [@carbon] makes the effect {name}")))),
-    Some((_, _, handler)) => handler(call, input, reply),
+    Some((_, _, handler)) => {
+      let timeout = call.space().service().map_or(DEFAULT_TIMEOUT, |service| service.timeouts.of_effect(name));
+      handler(call, input, timeout, reply)
+    }
     None => reply(Err(unreachable(&format!("The effect {name}")))),
   }
+}
+
+// Where an effect answers, within `timeout`: its output, or a 504 once the
+// time has passed, whichever comes first; what comes after is dropped.
+pub(crate) fn timed(carbon: &Carbon, name: &str, timeout: Duration, reply: Reply) -> Reply {
+  let once = Rc::new(RefCell::new(Some(reply)));
+  let (late, effect) = (Rc::clone(&once), format!("The effect {name}"));
+  let cancel = carbon.after(timeout, Box::new(move || {
+    if let Some(reply) = late.borrow_mut().take() {
+      reply(Err(timed_out(&effect, timeout)))
+    }
+  }));
+  Box::new(move |output| {
+    cancel();
+    if let Some(reply) = once.borrow_mut().take() {
+      reply(output)
+    }
+  })
 }
 
 #[cfg(test)]

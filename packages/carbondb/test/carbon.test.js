@@ -115,8 +115,7 @@ describe('services', () => {
     await assert.rejects(carbon.services.add('broken', broken), {status: 400}, 'refused again, not as a name already taken')
   })
 
-  it('holds the calls to a service until it has compiled, however long that takes against their own timeout, then answers them', async () => {
-    // [stash] gives a call 200 ms, less than this process takes to compile it afresh.
+  it('holds the calls to a service until it has compiled, however long that takes, then answers them', async () => {
     const adding = carbon.services.add('stash', afresh(readFileSync(component('stash'))))
     const stash = await channelIn(personal, {name: 'Stash', services: ['stash']})
     assert.strictEqual((await stash.call('GET [@carbon]/status', {service: 'stash'})).state, 'initializing')
@@ -429,9 +428,9 @@ describe('watch', () => {
   })
 })
 
-describe('timeout', () => {
-  it('settles a call its handler has not settled in time, rolling back its writes and dropping its instance', async () => {
-    await assert.rejects(personal.call('POST [notes]/spin', {text: 'spun'}), {status: 504, code: 'TIMED_OUT'})
+describe('quota', () => {
+  it('refuses a call that computes more than its quota allows, rolling back its writes and dropping its instance', async () => {
+    await assert.rejects(personal.call('POST [notes]/spin', {text: 'spun'}), {status: 422, code: 'QUOTA_EXCEEDED', details: {quota: 20}})
     assert.deepStrictEqual(await texts(personal), [])
     await personal.call('POST [notes]/notes', {text: 'next'})
     assert.deepStrictEqual(await texts(personal), ['next', 'next again'])

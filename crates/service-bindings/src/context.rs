@@ -71,7 +71,7 @@ pub trait HandlerContext: Db {
 
 // A Rust service as its crate exports it: the `setup` that sets up its schema
 // on every open, and its entry point. What it asks of the host, its name,
-// binding, timeout and effects, is in the service.toml its package carries.
+// binding, quota and effects, is in the service.toml its package carries.
 pub struct Package {
   pub setup: fn(&dyn Db) -> Result<()>,
   pub entry: fn(Rc<dyn HandlerContext>),

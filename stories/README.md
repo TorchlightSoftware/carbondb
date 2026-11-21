@@ -90,7 +90,7 @@ The schemas, routes, validation, roles and merge strategy of app services, beyon
 1. The core picks the next op in the service's op log and opens a transaction and a session on the service's database.
 2. It routes the op to the service's entry point, with a handler context. Handlers may be async; the core waits for the context to settle before it continues.
 3. The handler reads and writes through its `sql` binding. Those calls are synchronous and run inside the open transaction. Its effects, such as a call to another service, are made on the op's first run, and replayed from the op's row on every later run.
-4. When the context settles with a value, the core commits and records the op's result as applied with its effects, and the session's changeset says which tables it wrote. When it settles with an error, or not within its service's timeout, the core rolls back and records the result as refused, with its error. Each changeset is kept with the result for undo.
+4. When the context settles with a value, the core commits and records the op's result as applied with its effects, and the session's changeset says which tables it wrote. When it settles with an error, or does more work than its service's quota allows, the core rolls back and records the result as refused, with its error. Each changeset is kept with the result for undo.
 5. One op at a time per service, since the transaction stays open across the handler's awaits; services apply side by side.
 
 ## Undo, write sets and read sets
@@ -110,6 +110,7 @@ What a person can do on a single device is built, and explained in [docs/](../do
 ### Backlog
 
 - [A call a crash interrupts leaves a consistent result](backlog/crash-recovery.md)
+- [A device can see and bound how long a callsync read waits for the service it reads](backlog/catch-up-waits.md)
 - [A caller can wait for more than one device to hold its op](backlog/quorum.md)
 - [A company can allow or prevent adding a member to its team](backlog/parent-rules-on-child-members.md)
 - [A manager can move a channel to a different parent](backlog/reassign-space-parent.md)
@@ -122,7 +123,6 @@ What a person can do on a single device is built, and explained in [docs/](../do
 - [A person learns a call was rejected after merge](backlog/rejected-after-merge.md)
 - [A service calls other services only by the names its channel gives them](backlog/call-by-id.md)
 - [A service can store files](backlog/file-bindings.md)
-- [A write that would wait for itself through other services is refused at once](backlog/wait-cycles.md)
 - [An app can sign a message as an identity and verify one](backlog/sign-and-verify.md)
 - [An app developer can install carbondb on any desktop platform](backlog/native-packaging-per-platform.md)
 - [An app developer can run a Worker's D1 queries on CarbonDB unchanged](backlog/d1-compatibility.md)
@@ -131,6 +131,7 @@ What a person can do on a single device is built, and explained in [docs/](../do
 - [An iOS user runs the app's shipped services at native speed](backlog/ios-ahead-of-time-packages.md)
 - [Anyone can verify an identity's devices and public proofs](backlog/public-identity-proofs.md)
 - [CarbonDB gets a security and privacy review after the prototype](backlog/security-review.md)
+- [Devices count an op's quota the same across CarbonDB releases](backlog/runtime-upgrades.md)
 - [Effects made outside an op's transaction, by replay](backlog/effects-outside-transactions.md)
 - [Old ops are refused or re-run safely across versions and time](backlog/old-ops.md)
 - [Ops can travel between devices by any transport, not only p2panda](backlog/manual-sync.md)
@@ -151,7 +152,8 @@ A service is a package: its `service.toml`, its schema, set up by its own `setup
 ```toml
 # services/chat/service.toml
 name = "chat"      # its canonical name; the name the app registers it under overrides it
-timeout = 200      # milliseconds every call to it must settle within; 200 when left out
+quota = 20         # the work each call may do, in ms of work on the reference machine; 20 when left out
+calls = ["roles"]  # the other services it calls, by the names a channel gives them; they form no cycle
 health = "/health" # a GET each of its spaces answers before it is ready; ready once set up when left out
 startup_timeout = 10000 # milliseconds each of its spaces may take to start: compiling, setup, health check
 
@@ -286,9 +288,9 @@ native.register(name, manifestPath,
   initOf(chat),
   // entry(context): every call routed to the service. The context carries the
   // request {method, resource, input, op, binding} and is settled once, with
-  // what the handler returns or throws; past the service's timeout the call
-  // fails with a 504 and a late answer is dropped. The context also makes the
-  // handler's effects.
+  // what the handler returns or throws; past the service's quota the call
+  // fails with a 422, the same on every device. The context also makes the
+  // handler's effects, each within its timeout.
   entryOf(chat.calls))
 ```
 

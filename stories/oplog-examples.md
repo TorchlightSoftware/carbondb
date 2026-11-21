@@ -12,7 +12,7 @@ system
 
 identity:alice [channel]
   POST [channel]/origin {kind:'identity', name:'alice', manage:[identity:alice]}
-  POST [channel]/services {name:'identity', space, package:'identity', version, signature:signed}   # names the [identity] the core created
+  POST [channel]/services {name:'identity', space, package:'identity', version, calls, signature:signed}   # names the [identity] the core created
   POST [channel]/ref {channel:personal:alice, kind:'personal', name:'alice', slug:'alice'}
   POST [channel]/seal                                                        # last: every later POST here is refused
 
@@ -21,7 +21,7 @@ identity:alice [identity]
 
 personal:alice [channel]
   POST [channel]/origin {kind:'personal', name:'alice', manage:[identity:alice]}
-  POST [channel]/services {name:'contacts', space, package:'contacts', version, signature:signed}
+  POST [channel]/services {name:'contacts', space, package:'contacts', version, calls, signature:signed}
   POST [channel]/ref {channel:company:foo-corp, kind:'company', name:'FooCorp'}
 
 personal:alice (local)
@@ -34,9 +34,9 @@ company:foo-corp (local)
 
 company:foo-corp [channel]
   POST [channel]/origin {kind:'company', name:'FooCorp', manage:[identity:alice]}
-  POST [channel]/services {name:'identity', space, package:'roles', version, signature:signed}
-  POST [channel]/services {name:'chat', space, package:'chat', version, signature:signed}
-  POST [channel]/services {name:'books', space, package:'books', version, signature:signed}
+  POST [channel]/services {name:'identity', space, package:'roles', version, calls, signature:signed}
+  POST [channel]/services {name:'chat', space, package:'chat', version, calls, signature:signed}
+  POST [channel]/services {name:'books', space, package:'books', version, calls, signature:signed}
 ```
 
 ## Alice creates the teams
@@ -56,7 +56,7 @@ company:foo-corp [channel]
 
 team:sales [channel]
   POST [channel]/origin {kind:'team', name:'Sales', manage:[company:foo-corp]}
-  POST [channel]/services {name:'crm', space, package:'crm', version, signature:signed}   # from POST [@carbon]/services {name:'crm'} in team:sales (local)
+  POST [channel]/services {name:'crm', space, package:'crm', version, calls, signature:signed}   # from POST [@carbon]/services {name:'crm'} in team:sales (local)
 
 team:marketing [channel]
   POST [channel]/origin {kind:'team', name:'Marketing', manage:[company:foo-corp]}
@@ -91,7 +91,7 @@ system
 
 identity:tom [channel]
   POST [channel]/origin {kind:'identity', name:'tom', manage:[identity:tom]}
-  POST [channel]/services {name:'identity', space, package:'identity', version, signature:signed}
+  POST [channel]/services {name:'identity', space, package:'identity', version, calls, signature:signed}
   POST [channel]/ref {channel:personal:tom, kind:'personal', name:'tom', slug:'tom'}
   POST [channel]/seal
 

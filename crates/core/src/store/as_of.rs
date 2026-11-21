@@ -126,7 +126,7 @@ mod tests {
   // What a `callsync` read made by an op at a time answers.
   fn read_at(store: &Store, time: u64, sql: &str, params: &[Value]) -> Vec<Value> {
     let as_of = store.reader_as_of(Reading { place: place("reader", time), store: "books".into() }).unwrap();
-    let rows = as_of.scoped(CallWindow { service: true, op: None }).all(sql, params).unwrap();
+    let rows = as_of.scoped(CallWindow { service: true, op: None, account: None }).all(sql, params).unwrap();
     as_of.end().unwrap();
     rows
   }

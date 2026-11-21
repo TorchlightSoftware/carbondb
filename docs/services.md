@@ -70,9 +70,9 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 |---|---|---|
 | `GET [channel]/origin` | | `{kind, name, manage}`: what the channel is, written when it was created |
 | `POST [channel]/seal` | | `{sealed: true}`: the channel refuses every later POST |
-| `POST [channel]/services` | `name`, `space`, `package`, `version`, `signature` | `{name, service, version}`: names a service `[@carbon]` created; only with the op's device key's signature over what it names, which only `[@carbon]` makes |
+| `POST [channel]/services` | `name`, `space`, `package`, `version`, `calls`, `signature` | `{name, service, version}`: names a service `[@carbon]` created, with the services it calls; only with the op's device key's signature over what it names, which only `[@carbon]` makes; a 409 when its calls would close a cycle among the channel's services ([channels.md](channels.md#calls-between-services)) |
 | `POST [channel]/ref` | `channel`, `kind`, `name`, `slug`, `cascade` | `{channel, kind, name, slug, cascade}`: points to a channel from this one |
-| `GET [channel]/services` | | `[{name, service, version}]` |
+| `GET [channel]/services` | | `[{name, service, package, version, calls}]` |
 | `POST [channel]/members` | `contact`, `access` | `{invitation, code}`: an invitation for the contact to accept with `POST [channel]/join`. The code carries the proof every member's device checks the acceptance against |
 | `GET [channel]/invitations` | | `[{invitation, contact, access, by}]`: invitations not yet accepted, visible to every member |
 | `DELETE [channel]/invitations/:invitation` | | `{}`: cancels an invitation; its code no longer joins |

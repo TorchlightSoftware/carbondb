@@ -103,7 +103,7 @@ impl Scratch {
   // returning its rows and what it read: that row, when it read only it.
   pub(crate) fn read(&self, window: &CallWindow, looked_up: &Row, sql: &str, params: &[Value]) -> (Result<Vec<Value>>, Vec<Read>) {
     start_reading(&self.access);
-    let rows = within(&self.access, window, Some(looked_up.clone()), || all(&self.connection, &self.failure, sql, params));
+    let rows = within(&self.connection, &self.access, window, Some(looked_up.clone()), || all(&self.connection, &self.failure, sql, params));
     (rows, stop_reading(&self.access))
   }
 }

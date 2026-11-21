@@ -21,8 +21,11 @@
 //!   is kept in the service read as read by the caller's op (`ops::reads`), so
 //!   an op applied there at an earlier place re-runs it.
 //!
-//! A call that outlives its deadline expires: the core settles it with a
-//! timeout, and its handler's own answer, when it comes, is dropped.
+//! A call and every call it makes inside its op share one account, which its
+//! service's quota fills and its work spends (`services::quota`). A call
+//! another service posted, as its `call` effect, that outlives that effect's
+//! timeout expires: the core settles it with a timeout, and its handler's own
+//! answer, when it comes, is dropped.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -38,6 +41,7 @@ use crate::calls::deadline::Deadline;
 use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, internal, timed_out};
 use crate::ops::effects::{EffectLog, Turn};
 use crate::ops::reads::{self, Reading};
+use crate::services::quota::Account;
 use crate::channels::service::ServiceStore;
 use crate::sql::call_window::CallWindow;
 use crate::store::Reader;
@@ -107,18 +111,18 @@ pub struct ServiceCall {
   op: Option<Op>,
   // The effects of the run it belongs to, shared by every call within it.
   effects: Rc<RefCell<EffectLog>>,
-  // The stores whose ops wait on the run it belongs to.
-  awaiting: Vec<String>,
   // The op whose reads it makes, by its place, when it runs within one or is
   // a `callsync` read made inside one: what its reads of another service are
   // as of, and who they are kept as read by.
   reading: Option<Reading>,
   // Whether the top-level call it belongs to is still open; nothing queries after.
   live: Rc<Cell<bool>>,
+  // The work the top-level call it belongs to has left; none for `[@carbon]`'s.
+  account: Option<Account>,
   calls: RefCell<Vec<CallRecord>>,
   pending: Cell<usize>,
   settle: RefCell<Option<Settle>>,
-  // Its deadline, when it is a top-level call.
+  // Its deadline, when another service's `call` effect posted it.
   deadline: RefCell<Option<Rc<Deadline>>>,
   // Whether the core settled it when its deadline passed.
   expired: Cell<bool>,
@@ -137,8 +141,8 @@ impl ServiceCall {
     conn: Conn,
     op: Option<Op>,
     effects: Rc<RefCell<EffectLog>>,
-    awaiting: Vec<String>,
     live: Rc<Cell<bool>>,
+    account: Option<Account>,
     settle: Settle,
     reading: Option<Reading>,
   ) -> Rc<ServiceCall> {
@@ -151,9 +155,9 @@ impl ServiceCall {
       conn,
       op,
       effects,
-      awaiting,
       reading,
       live,
+      account,
       calls: RefCell::default(),
       pending: Cell::new(0),
       settle: RefCell::new(Some(settle)),
@@ -227,14 +231,15 @@ impl ServiceCall {
     &self.space
   }
 
-  // The spaces whose ops wait on the run this call belongs to.
-  pub(crate) fn awaiting(&self) -> &[String] {
-    &self.awaiting
-  }
-
   // Whether the run this call belongs to is still open.
   pub(crate) fn is_live(&self) -> bool {
     self.live.get()
+  }
+
+  // The work the top-level call it belongs to has left, which its handler's
+  // computing is charged to; none for `[@carbon]`, the core's own.
+  pub(crate) fn account(&self) -> Option<&Account> {
+    self.account.as_ref()
   }
 
   // The cause a write this call makes into a store is bound to: the op it
@@ -242,6 +247,18 @@ impl ServiceCall {
   // channel's, which no cause binds.
   pub(crate) fn cause_of(&self, target: &ServiceStore) -> Option<String> {
     self.writing().filter(|_| Rc::ptr_eq(&target.channel, &self.space.channel)).map(|op| op.hash.clone())
+  }
+
+  // Whether its service names the service a call reaches in its `calls`, as
+  // it must for any but itself; `[@carbon]`, the core, calls and is called
+  // without, since it calls only the builtins and the stores it creates. The
+  // same on every device, since an op runs only with its own service's version.
+  fn declares(&self, callee: &Call) -> Result<()> {
+    let declared = self.call.confined || callee.confined || self.space.service().is_some_and(|service| service.calls.contains(&callee.service));
+    match declared {
+      true => Ok(()),
+      false => Err(bad_request(format!("[{}] calls {}, but its service.toml does not name [{}] in `calls`", self.space.runs.name, callee.key(), callee.service))),
+    }
   }
 
   // The op being applied, when this call writes within it.
@@ -272,7 +289,7 @@ impl ServiceCall {
       let result = if guarded { caller.close(result) } else { result };
       caller.answered(&record_call, record_input, result, calls, reply)
     });
-    let callee = ServiceCall::new(&self.carbon, &self.space, self.actor.clone(), call, input, self.conn.clone(), self.op.clone(), Rc::clone(&self.effects), self.awaiting.clone(), Rc::clone(&self.live), settle, self.reading.clone());
+    let callee = ServiceCall::new(&self.carbon, &self.space, self.actor.clone(), call, input, self.conn.clone(), self.op.clone(), Rc::clone(&self.effects), Rc::clone(&self.live), self.account.clone(), settle, self.reading.clone());
     self.carbon.route(callee);
   }
 
@@ -321,7 +338,7 @@ impl ServiceCall {
       let kept = keep_reads(&here, &read);
       caller.answered(&record_call, record_input, kept.and(result), calls, reply)
     });
-    let callee = ServiceCall::new(&self.carbon, target, self.actor.clone(), call, input, conn, None, Rc::clone(&self.effects), self.awaiting.clone(), Rc::clone(&self.live), settle, self.reading.clone());
+    let callee = ServiceCall::new(&self.carbon, target, self.actor.clone(), call, input, conn, None, Rc::clone(&self.effects), Rc::clone(&self.live), self.account.clone(), settle, self.reading.clone());
     self.carbon.route(callee);
   }
 
@@ -355,7 +372,7 @@ impl ServiceCall {
     if !self.live.get() {
       return Err(self.ended());
     }
-    let window = CallWindow { service: !self.call.confined, op: self.writing().cloned() };
+    let window = CallWindow { service: !self.call.confined, op: self.writing().cloned(), account: self.account.clone() };
     Ok(match &self.conn {
       Conn::Writer => Box::new(self.space.store().scoped(window)),
       Conn::Reader(reader) => Box::new(reader.scoped(window)),
@@ -418,9 +435,10 @@ impl HandlerContext for ServiceCall {
       Ok(call) => call,
       Err(error) => return reply(Err(error)),
     };
-    match self.space.answers(&call) {
-      true => self.inside(call, input, reply),
-      false => self.message(call, input, false, reply),
+    match (self.space.answers(&call), self.declares(&call)) {
+      (true, _) => self.inside(call, input, reply),
+      (false, Ok(())) => self.message(call, input, false, reply),
+      (false, Err(error)) => reply(Err(error)),
     }
   }
 
@@ -432,10 +450,11 @@ impl HandlerContext for ServiceCall {
       Ok(call) => call,
       Err(error) => return reply(Err(error)),
     };
-    match (self.space.answers(&call), call.writes()) {
-      (true, _) => self.inside(call, input, reply),
-      (false, true) => self.message(call, input, true, reply),
-      (false, false) => self.read_sync(call, input, reply),
+    match (self.space.answers(&call), self.declares(&call), call.writes()) {
+      (true, _, _) => self.inside(call, input, reply),
+      (false, Err(error), _) => reply(Err(error)),
+      (false, Ok(()), true) => self.message(call, input, true, reply),
+      (false, Ok(()), false) => self.read_sync(call, input, reply),
     }
   }
 

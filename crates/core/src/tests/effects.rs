@@ -5,8 +5,8 @@ use crate::testing::{register_script, register_script_making};
 // A room running `[notes]` and `[jots]`, and alice.
 fn room_with_jots(always: &[&str]) -> (tempfile::TempDir, Rc<crate::Carbon>, crate::Identity, String) {
   let (directory, carbon) = carbon();
-  register_script(&carbon, "jots");
-  register_script_making(&carbon, "loud", always);
+  register_script(&carbon, "jots", &[]);
+  register_script_making(&carbon, "loud", &["jots"], always);
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
   on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": "jots"})).unwrap();
@@ -52,21 +52,6 @@ fn an_effect_declared_always_is_made_again_on_every_run() {
 }
 
 #[test]
-fn a_write_back_into_a_service_waiting_on_the_call_is_refused_at_once_and_a_read_is_answered() {
-  let (_directory, carbon, identity, room) = room_with_jots(&[]);
-  let back = |via: Value| json!({"do": [{"insert": "n"}, {"call": "POST [jots]/run", "input": {"do": via}}]});
-  let cases = [
-    ("a write straight back", json!([{"call": "POST [notes]/run", "input": {"do": []}, "catch": true}]), json!([[{"error": 508}]])),
-    ("a write back through a third service", json!([{"call": "POST [loud]/run", "input": {"do": [{"call": "POST [notes]/run", "input": {"do": []}, "catch": true}]}}]), json!([[[{"error": 508}]]])),
-    ("a read back, which never waits and sees what is committed, not the calling op's own write", json!([{"call": "GET [notes]/texts"}]), json!([[["n", "n"]]])),
-  ];
-  for (why, via, expected) in cases {
-    let answered = on(&carbon, &room, &identity, "POST [notes]/run", back(via)).unwrap();
-    assert_eq!(answered, expected, "{why}");
-  }
-}
-
-#[test]
 fn a_service_calls_carbon_as_a_message_made_once() {
   let (_directory, carbon, identity, room) = room_with_jots(&[]);
   let answered = on(&carbon, &room, &identity, "POST [notes]/run", json!({"do": [{"call": "GET [@carbon]/status", "input": {"service": "jots"}}]})).unwrap();
@@ -80,7 +65,7 @@ fn a_service_calls_carbon_as_a_message_made_once() {
 fn a_refused_founding_leaves_no_channel_or_service_behind() {
   let (directory, carbon) = carbon();
   let setup = Rc::new(|db: Rc<dyn Db>| db.run("CREATE TABLE IF NOT EXISTS hit (id INTEGER PRIMARY KEY)", &[]).map(|_| ()));
-  carbon.register(crate::Service::replicated("counter", "counter-v1", Some("db"), crate::testing::NOTES_TIMEOUT, setup, Rc::new(|_| {}))).unwrap();
+  carbon.register(crate::Service::replicated("counter", "counter-v1", Some("db"), crate::services::Timeouts::default(), setup, Rc::new(|_| {}))).unwrap();
   let input = json!({"slug": "alice", "device": "Pixel9", "services": ["counter"]});
   let refused = call_now(&carbon, carbon.system(), &Actor::default(), "POST [@carbon]/identity", input).unwrap_err();
   assert_eq!(refused.details, Some(json!({"table": "hit"})));

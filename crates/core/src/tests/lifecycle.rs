@@ -1,15 +1,14 @@
 //! A space's lifecycle: it starts (its package, its setup, its health check)
 //! before it applies anything, holding its calls meanwhile, and ends ready or
-//! stopped with why. Starting is bounded by its service's startup timeout; a
-//! call's own deadline begins once its space is ready.
+//! stopped with why. Starting is bounded by its service's startup timeout; the
+//! deadline of a call another service makes begins once its space is ready.
 
 use super::*;
-use crate::testing::{Timers, later, timed};
+use crate::testing::{NOTES_TIMEOUT, Timers, later, timed};
 use std::cell::Cell;
 use std::time::Duration;
 
-// How long a call to [gauge] may take, longer than a health check's retry.
-const TIMEOUT: Duration = Duration::from_millis(1000);
+// How often a health check is tried again.
 const RETRY: Duration = Duration::from_millis(100);
 
 // `[gauge]`: notes, a GET that never settles, and a health check that
@@ -26,7 +25,7 @@ fn gauge(healthy: Rc<Cell<bool>>, startup: Duration) -> crate::Service {
     };
     let _ = context.settle(result);
   });
-  let service = crate::Service::replicated("gauge", "gauge-v1", Some("db"), TIMEOUT, setup, entry);
+  let service = crate::Service::replicated("gauge", "gauge-v1", Some("db"), crate::services::Timeouts::default(), setup, entry);
   crate::Service { health: Some("/health".into()), startup, ..service }
 }
 
@@ -46,13 +45,13 @@ fn gauge_state(carbon: &Rc<crate::Carbon>, room: &str, identity: &crate::Identit
 }
 
 #[test]
-fn calls_wait_out_a_start_longer_than_their_own_timeout_and_are_answered_once_it_is_ready() {
+fn calls_wait_out_a_start_however_long_and_are_answered_once_it_is_ready() {
   let (_directory, carbon, timers, identity, room, healthy) = room_with_gauge(Duration::from_secs(10));
   assert_eq!(gauge_state(&carbon, &room, &identity)["state"], json!("initializing"));
   let call = |key: &'static str, input: Value| later(|answer| carbon.call(Some(&room), Some(&identity.id), key, input, answer));
   let (wrote, read) = (call("POST [gauge]/notes", json!({"text": "early"})), call("GET [gauge]/notes", Value::Null));
-  timers.pass(TIMEOUT);
-  assert!(wrote.borrow().is_none() && read.borrow().is_none(), "starting does not count against a call's own timeout");
+  timers.pass(Duration::from_secs(5));
+  assert!(wrote.borrow().is_none() && read.borrow().is_none(), "they wait while it starts");
 
   healthy.set(true);
   timers.pass(RETRY);
@@ -62,15 +61,16 @@ fn calls_wait_out_a_start_longer_than_their_own_timeout_and_are_answered_once_it
 }
 
 #[test]
-fn a_call_held_while_its_space_starts_has_its_whole_timeout_once_the_space_is_ready() {
+fn a_call_another_service_makes_while_its_space_starts_has_its_whole_timeout_once_the_space_is_ready() {
   let (_directory, carbon, timers, identity, room, healthy) = room_with_gauge(Duration::from_secs(10));
-  let hanging = later(|answer| carbon.call(Some(&room), Some(&identity.id), "GET [gauge]/hang", Value::Null, answer));
+  let calling = json!({"do": [{"call": "GET [gauge]/hang", "catch": true}]});
+  let hanging = later(|answer| carbon.call(Some(&room), Some(&identity.id), "POST [notes]/run", calling, answer));
+  timers.pass(NOTES_TIMEOUT * 3);
   healthy.set(true);
   timers.pass(RETRY);
   assert!(hanging.borrow().is_none(), "it runs once the space is ready, and hangs");
-  timers.pass(TIMEOUT);
-  let error = hanging.borrow_mut().take().unwrap().unwrap_err();
-  assert_eq!((error.status, error.code.as_str()), (504, "TIMED_OUT"));
+  timers.pass(NOTES_TIMEOUT);
+  assert_eq!(hanging.borrow_mut().take().unwrap().unwrap(), json!([{"error": 504}]), "[notes]' timeout for a call, from when [gauge] was ready");
 }
 
 #[test]

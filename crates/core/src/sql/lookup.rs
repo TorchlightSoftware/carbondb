@@ -315,7 +315,7 @@ mod tests {
       CREATE TRIGGER watched_seen AFTER UPDATE ON watched BEGIN INSERT INTO seen (id) VALUES (new.id); END;
       CREATE VIEW recent AS SELECT * FROM note;
     ";
-    store.scoped(CallWindow { service: true, op: None }).run(schema, &[]).unwrap();
+    store.scoped(CallWindow { service: true, op: None, account: None }).run(schema, &[]).unwrap();
     (directory, store)
   }
 
@@ -330,7 +330,7 @@ mod tests {
   // What one statement of the service reads, run in an op's transaction.
   fn reads_of(store: &Store, sql: &str, params: &[Value]) -> Vec<Read> {
     store.begin_write().unwrap();
-    store.scoped(CallWindow { service: true, op: None }).all(sql, params).unwrap();
+    store.scoped(CallWindow { service: true, op: None, account: None }).all(sql, params).unwrap();
     let read = store.read_set();
     store.end_write(false).unwrap();
     read
@@ -384,7 +384,7 @@ mod tests {
   fn several_statements_run_at_once_read_their_whole_tables() {
     let (_directory, store) = store();
     store.begin_write().unwrap();
-    store.scoped(CallWindow { service: true, op: None }).run("SELECT text FROM note WHERE id = 'a'; SELECT text FROM note WHERE id = 'b'", &[]).unwrap();
+    store.scoped(CallWindow { service: true, op: None, account: None }).run("SELECT text FROM note WHERE id = 'a'; SELECT text FROM note WHERE id = 'b'", &[]).unwrap();
     assert_eq!(store.read_set(), vec![read("note")]);
     store.end_write(false).unwrap();
   }
@@ -392,7 +392,7 @@ mod tests {
   #[test]
   fn a_row_read_names_its_row_as_the_changeset_does() {
     let (_directory, store) = store();
-    let scoped = store.scoped(CallWindow { service: true, op: None });
+    let scoped = store.scoped(CallWindow { service: true, op: None, account: None });
     scoped.run("INSERT INTO pair (a, b, text) VALUES ('x', 1, 'old')", &[]).unwrap();
     store.begin_write().unwrap();
     scoped.run("UPDATE pair SET text = ? WHERE a = ? AND b = ?", &[json!("new"), json!("x"), json!(1)]).unwrap();

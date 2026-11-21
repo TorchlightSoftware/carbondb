@@ -13,8 +13,9 @@
 //! timeout, from when it begins, to become ready. Then it is Idle, applying
 //! its ops one at a time; or Stopped, with why, when a step fails or its time
 //! runs out. While it starts, its ops wait in its log and its GETs are held;
-//! their own deadlines begin once it is ready, so a slow start never eats
-//! into them. Once it stops they fail with why. A package compiling or
+//! the deadlines of those another service's `call` effect posted begin once
+//! it is ready, so a slow start never eats into them. Once it stops they fail
+//! with why. A package compiling or
 //! registered later starts again the spaces that were stopped for want of it,
 //! and resuming a stopped space that was never set up does too.
 
@@ -25,7 +26,6 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::carbon::{Cancel, Carbon};
-use crate::calls::deadline::Deadline;
 use crate::calls::dispatch::{Reply, Taken};
 use crate::error::{Result, ServiceError};
 use crate::services::{DEFAULT_STARTUP_TIMEOUT, Service};
@@ -178,21 +178,21 @@ impl Carbon {
   fn check_health(self: &Rc<Self>, space: &Rc<ServiceStore>, service: &Rc<Service>) {
     let Some(path) = &service.health else { return self.ready(space) };
     match Call::from_key(&format!("GET [{}]{path}", space.runs.name)) {
-      Ok(call) => self.try_health(space, call, service.timeout),
+      Ok(call) => self.try_health(space, call),
       Err(error) => self.stop(space, error),
     }
   }
 
-  // Try its health check once, as no one, under its service's timeout.
-  fn try_health(self: &Rc<Self>, space: &Rc<ServiceStore>, call: Call, timeout: Duration) {
+  // Try its health check once, as no one, within its quota like any GET; the
+  // startup timeout bounds how long it keeps trying.
+  fn try_health(self: &Rc<Self>, space: &Rc<ServiceStore>, call: Call) {
     let (carbon, here, again) = (Rc::clone(self), Rc::clone(space), call.clone());
-    let reply: Reply = Box::new(move |result| carbon.health_answered(&here, again, timeout, result.map(|settled| settled.value)));
-    let deadline = Deadline::arm(self, call.key(), timeout);
-    self.read(space, Taken { actor: Actor::default(), call, input: Value::Null, cause: None, awaiting: vec![], deadline, reply });
+    let reply: Reply = Box::new(move |result| carbon.health_answered(&here, again, result.map(|settled| settled.value)));
+    self.read(space, Taken { actor: Actor::default(), call, input: Value::Null, cause: None, deadline: None, reply });
   }
 
   // It passed, and the space is ready; or it failed, and tries again while the space is still starting.
-  fn health_answered(self: &Rc<Self>, space: &Rc<ServiceStore>, call: Call, timeout: Duration, result: Result<Value>) {
+  fn health_answered(self: &Rc<Self>, space: &Rc<ServiceStore>, call: Call, result: Result<Value>) {
     if !matches!(space.run_state(), RunState::Initializing { .. }) {
       return;
     }
@@ -205,7 +205,7 @@ impl Carbon {
         let (carbon, here) = (Rc::clone(self), Rc::clone(space));
         let _ = self.after(RETRY, Box::new(move || {
           if matches!(here.run_state(), RunState::Initializing { .. }) {
-            carbon.try_health(&here, call, timeout)
+            carbon.try_health(&here, call)
           }
         }));
       }

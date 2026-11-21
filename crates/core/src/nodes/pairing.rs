@@ -39,6 +39,7 @@ use crate::carbon::Carbon;
 use crate::error::{Result, bad_request, forbidden, internal, single_node};
 use crate::hash::to_hex;
 use crate::keys;
+use crate::ops::effects::timed;
 use crate::services::carbon as local;
 use crate::{HandlerContext, Reply, Routing};
 use carbondb_service_bindings::hash::from_hex;
@@ -306,7 +307,8 @@ fn list_and_admit(call: Rc<ServiceCall>, listing: Value, code: String) {
 // registers the new device's key bundle and adds it to every space it
 // follows, then answers the device's key; it then answers the device's
 // announcements with the identity until the code expires.
-pub(crate) fn enroll_effect(caller: Rc<ServiceCall>, input: Value, reply: Reply) {
+pub(crate) fn enroll_effect(caller: Rc<ServiceCall>, input: Value, timeout: Duration, reply: Reply) {
+  let reply = timed(caller.carbon(), "enroll", timeout, reply);
   let carbon = Rc::clone(caller.carbon());
   let prepared = (|| -> Result<(Code, String, Pairing)> {
     let code = Code::decode(input["code"].as_str().unwrap_or_default())?;

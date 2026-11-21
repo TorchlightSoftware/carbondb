@@ -10,12 +10,15 @@
 //! point, which settles it. What became of each op is also its outcome in the
 //! channel's log, recorded with its effects before its transaction commits.
 //!
-//! Every call it is handed must settle within its service's timeout. One
-//! deadline, armed when the call is taken (`crate::calls::deadline`), covers the
-//! call wherever it waits and every call it makes inside it; when it passes,
-//! the core settles the call with a timeout, rolling an op back like any other
-//! failure, refusing one still waiting in the log, and dropping whatever its
-//! handler answers later.
+//! A call does as much work as its service's quota allows, counted the same
+//! on every device (`services::quota`); no clock decides what becomes of an
+//! op. Only side effects are timed: a call another service posts, as its
+//! `call` effect, must settle within that effect's timeout. One deadline, armed
+//! when the call is taken (`crate::calls::deadline`), covers it wherever it
+//! waits and every call it makes inside it; when it passes, the core answers
+//! the caller with a timeout, rolling the op back like any other failure or
+//! refusing one still waiting in the log, and drops whatever its handler
+//! answers later. The op, refused on its first run, is never published.
 //!
 //! Which op applies next is read from the store's pointers: the first of the
 //! pending ops, the pointers minus results, in the shared order. They apply
@@ -41,10 +44,13 @@
 //! neither logs nor applies another op, and every call to it fails with a 503,
 //! until the problem is fixed by hand and the space is resumed. So does a
 //! space that cannot become ready (`crate::channels::lifecycle`). Writing an op
-//! to the log or its result is never refused as the op's own failure.
+//! to the log or its result is never refused as the op's own failure. A space
+//! whose op reads a stopped space through `callsync` stops too, its op still
+//! pending, and resumes with it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -59,6 +65,7 @@ use crate::ops::results::Outcome;
 use crate::sql::authorizer::Read;
 use crate::ops::rewind::{self, Recorded, Sets};
 use crate::calls::service_call::{CallRecord, Conn, ServiceCall, Settle};
+use crate::services::quota::Account;
 use crate::services::{self, SERVICE_MISSING, Service};
 use crate::channels::service::{CaughtUp, RunState, ServiceStore};
 use crate::store::{Store, tables_read};
@@ -85,15 +92,14 @@ pub struct Settled {
 pub type Reply = Box<dyn FnOnce(Result<Settled>)>;
 
 // A call the core has taken: who makes it, what it asks, the op whose call
-// made it, if one did, the stores whose ops wait on it, the deadline it must
-// settle by, and where it answers.
+// made it, if one did, the deadline it must settle by when another service's
+// `call` effect posted it, and where it answers.
 pub(crate) struct Taken {
   pub(crate) actor: Actor,
   pub(crate) call: Call,
   pub(crate) input: Value,
   pub(crate) cause: Option<String>,
-  pub(crate) awaiting: Vec<String>,
-  pub(crate) deadline: Rc<Deadline>,
+  pub(crate) deadline: Option<Rc<Deadline>>,
   pub(crate) reply: Reply,
 }
 
@@ -101,31 +107,32 @@ impl Carbon {
   // Take a call on a space: a GET reads once the space is ready, anything
   // else is an op that waits its turn.
   pub fn submit(self: &Rc<Self>, space: &Rc<ServiceStore>, actor: Actor, call: Call, input: Value, reply: Reply) {
-    self.post(space, actor, call, input, None, vec![], reply)
+    self.take(space, Taken { actor, call, input, cause: None, deadline: None, reply })
   }
 
-  // Take a call that the ops of the spaces in `awaiting` wait on, under a
-  // deadline that begins once the space is ready, which answering it cancels.
+  // Take a call another service's `call` effect makes, under the effect's
+  // timeout: a deadline that begins once the space is ready, which answering
+  // it cancels.
   #[allow(clippy::too_many_arguments)]
-  pub(crate) fn post(self: &Rc<Self>, space: &Rc<ServiceStore>, actor: Actor, call: Call, input: Value, cause: Option<String>, awaiting: Vec<String>, reply: Reply) {
-    let deadline = Deadline::new(call.key(), self.timeout_of(space));
+  pub(crate) fn post(self: &Rc<Self>, space: &Rc<ServiceStore>, actor: Actor, call: Call, input: Value, cause: Option<String>, timeout: Duration, reply: Reply) {
+    let deadline = Deadline::new(call.key(), timeout);
     let answering = Rc::clone(&deadline);
     let reply: Reply = Box::new(move |settled| {
       answering.answered();
       reply(settled)
     });
-    self.take(space, Taken { actor, call, input, cause, awaiting, deadline, reply })
+    self.take(space, Taken { actor, call, input, cause, deadline: Some(deadline), reply })
   }
 
   // A call taken: refused by a stopped space; a GET held while its space
   // initializes and read once it is ready; an op queued in the log. Its
-  // deadline begins now, unless its space is still starting.
+  // deadline, if it has one, begins now, unless its space is still starting.
   pub(crate) fn take(self: &Rc<Self>, space: &Rc<ServiceStore>, taken: Taken) {
     if let Err(error) = accepting(space) {
       return (taken.reply)(Err(error));
     }
-    if !matches!(space.run_state(), RunState::Initializing { .. }) {
-      taken.deadline.begin(self);
+    if let Some(deadline) = taken.deadline.as_ref().filter(|_| !matches!(space.run_state(), RunState::Initializing { .. })) {
+      deadline.begin(self);
     }
     match (taken.call.writes(), space.run_state()) {
       (true, _) => self.queue(space, taken),
@@ -137,11 +144,13 @@ impl Carbon {
   // Log an op to wait its turn; should its caller's deadline pass first, the
   // caller is answered and the op refused when its turn comes.
   fn queue(self: &Rc<Self>, space: &Rc<ServiceStore>, taken: Taken) {
-    let Taken { actor, call, input, cause, awaiting, deadline, reply } = taken;
+    let Taken { actor, call, input, cause, deadline, reply } = taken;
     let op = self.stamp(&actor, &call, &input, &space.runs.package);
-    let (here, hash) = (Rc::clone(space), op.hash.clone());
-    deadline.waiting(Box::new(move |error| here.give_up(&hash, error)));
-    space.wait_for(&op.hash, awaiting, reply, deadline);
+    if let Some(deadline) = &deadline {
+      let (here, hash) = (Rc::clone(space), op.hash.clone());
+      deadline.waiting(Box::new(move |error| here.give_up(&hash, error)));
+    }
+    space.wait_for(&op.hash, reply, deadline);
     self.log_made(space, LogRow::caused(op, cause));
   }
 
@@ -155,12 +164,6 @@ impl Carbon {
         self.stop(space, failure)
       }
     }
-  }
-
-  // The timeout a call to a space must settle within: its service's, once
-  // this device has its package, compiled or compiling; the default before.
-  fn timeout_of(&self, space: &ServiceStore) -> std::time::Duration {
-    space.service().or_else(|| self.services().find(&space.runs.package)).map_or(services::DEFAULT_TIMEOUT, |service| service.timeout)
   }
 
   // Log a row another device sent, then apply what is pending. A store
@@ -195,15 +198,29 @@ impl Carbon {
 
   // Go on with a `callsync` read of a store once it has applied every op it
   // holds before the reader's place, now or after a later turn; one with no
-  // place goes on at once. A read waiting on a store that is stopped waits on
-  // until its caller's deadline passes.
+  // place goes on at once. A store that is stopped, or stops while the read
+  // waits, stops the reader's store too (`read_stopped`).
   pub(crate) fn when_caught_up(self: &Rc<Self>, space: &Rc<ServiceStore>, reading: Option<Reading>, then: CaughtUp) {
     let Some(reading) = reading else { return then(Ok(())) };
+    if let RunState::Stopped { error } = space.run_state() {
+      return self.read_stopped(space, &reading, &error, then);
+    }
     match caught_up(space, &reading.place) {
       Ok(true) => then(Ok(())),
       Ok(false) => space.wait_to_read(reading, then),
       Err(failure) => then(Err(failure)),
     }
+  }
+
+  // A `callsync` read of a stopped store: the reader's store meets it as a
+  // system failure of its own, so it stops once its op ends, the op still
+  // pending, and resumes when the store it read does (`resume`).
+  fn read_stopped(self: &Rc<Self>, space: &ServiceStore, reading: &Reading, error: &ServiceError, then: CaughtUp) {
+    let failure = stopped(&space.called(), error).with_details(json!({"failure": error, "stopped": space.id}));
+    if let Some(reader) = self.opened(&reading.store) {
+      reader.store().fail(failure.clone());
+    }
+    then(Err(failure))
   }
 
   // Go on with the reads waiting on a store that has now caught up with their places.
@@ -266,9 +283,9 @@ impl Carbon {
       carbon.finish(&here, &applied, &later, result, calls, made);
       carbon.drain(&here);
     });
-    let awaiting = space.awaiting(&op.hash);
     let reading = Reading { place: place_of(&op), store: space.id.clone() };
-    Some(ServiceCall::new(self, space, actor(&op), call, op.input.clone(), Conn::Writer, Some(op), effects, awaiting, live, settle, Some(reading)))
+    let account = account_for(space, &call);
+    Some(ServiceCall::new(self, space, actor(&op), call, op.input.clone(), Conn::Writer, Some(op), effects, live, account, settle, Some(reading)))
   }
 
   // An op settled. A late op whose run would not match applying it at its
@@ -411,23 +428,36 @@ impl Carbon {
     }
   }
 
-  // Stop a space after a system failure: hold nothing more for the log, and
-  // answer everyone waiting on its ops with the failure.
+  // Stop a space after a system failure: hold nothing more for the log,
+  // answer everyone waiting on its ops with the failure, and stop the stores
+  // whose ops wait to read it through `callsync`.
   pub(crate) fn stop(self: &Rc<Self>, space: &ServiceStore, failure: ServiceError) {
     space.op_writer.discard();
     self.set_run_state(space, RunState::Stopped { error: failure.clone() });
     space.answer_all(&stopped(&space.called(), &failure));
+    for (reading, then) in space.waiting_to_read() {
+      self.read_stopped(space, &reading, &failure, then);
+    }
     self.release(&space.id);
   }
 
   // Resume a stopped space once its failure is fixed: one never set up
   // initializes again; any other applies its pending ops again from the
-  // first, the op that was applying when it stopped included. Returns the
+  // first, the op that was applying when it stopped included. The stores
+  // that stopped because their ops read it resume with it. Returns the
   // watches it ran again.
   pub fn resume(self: &Rc<Self>, space: &Rc<ServiceStore>) -> Vec<WatchId> {
     if !matches!(space.run_state(), RunState::Stopped { .. }) {
       return vec![];
     }
+    let mut rerun = self.resume_alone(space);
+    for reader in self.open_stores().into_iter().filter(|reader| stopped_reading(reader, &space.id)) {
+      rerun.extend(self.resume(&reader));
+    }
+    rerun
+  }
+
+  fn resume_alone(self: &Rc<Self>, space: &Rc<ServiceStore>) -> Vec<WatchId> {
     space.store().clear_failure();
     if space.service().is_none() {
       return self.initialize(space);
@@ -453,10 +483,11 @@ impl Carbon {
     Err(conflict(format!("{} was made with version {} of [{}], and this device runs version {}", op.key, op.version, service.name, service.version)))
   }
 
-  // Run a GET on its own snapshot of committed state, under its deadline. A
-  // system failure met on the way stops the space, as an op's would.
+  // Run a GET on its own snapshot of committed state, under its deadline when
+  // another service's `call` effect posted it. A system failure met on the
+  // way stops the space, as an op's would.
   pub(crate) fn read(self: &Rc<Self>, space: &Rc<ServiceStore>, taken: Taken) {
-    let Taken { actor, call, input, awaiting, deadline, reply, .. } = taken;
+    let Taken { actor, call, input, deadline, reply, .. } = taken;
     let reader = match space.store().reader() {
       Ok(reader) => Rc::new(reader),
       Err(error) => return self.answer_read(space, reply, Err(error)),
@@ -469,7 +500,8 @@ impl Carbon {
       let tables = snapshot.end().map(|reads| tables_read(&reads));
       carbon.answer_read(&here, reply, result.and_then(|value| Ok(Settled { value, tables: tables?, watches: vec![] })));
     });
-    self.start(ServiceCall::new(self, space, actor, call, input, Conn::Reader(reader), None, effects, awaiting, live, settle, None), Some(deadline));
+    let account = account_for(space, &call);
+    self.start(ServiceCall::new(self, space, actor, call, input, Conn::Reader(reader), None, effects, live, account, settle, None), deadline);
   }
 
   fn answer_read(self: &Rc<Self>, space: &ServiceStore, reply: Reply, settled: Result<Settled>) {
@@ -479,13 +511,10 @@ impl Carbon {
     reply(settled)
   }
 
-  // Hand a call to its service, under its caller's deadline, or, for an op
-  // no caller waits on, one its service's timeout sets now. The deadline
-  // keeps the call until it settles, so a handler that drops it is still
-  // settled.
+  // Hand a call to its service, under its caller's deadline when another
+  // service's `call` effect posted it.
   fn start(&self, service_call: Rc<ServiceCall>, deadline: Option<Rc<Deadline>>) {
-    if let Ok(service) = answering(self, service_call.space(), &service_call.call) {
-      let deadline = deadline.unwrap_or_else(|| Deadline::arm(self, service_call.call.key(), service.timeout));
+    if let Some(deadline) = deadline {
       service_call.set_deadline(deadline);
     }
     self.route(service_call);
@@ -518,10 +547,11 @@ fn answering(carbon: &Carbon, space: &ServiceStore, call: &Call) -> Result<Rc<Se
 // the one named, or the one the caller's channel names for the call's
 // service. A write made through `callsync` within the caller's channel is
 // bound to the op making it, its cause; one through `call`, or into another
-// channel, is a message no cause binds. A write into a store whose op waits
-// on this call would wait behind that op until the timeout, so it is refused
-// at once (`waits_on`).
-pub(crate) fn call_effect(caller: Rc<ServiceCall>, input: Value, reply: crate::Reply) {
+// channel, is a message no cause binds. It must settle within the caller's
+// timeout for `call`. No call waits on itself: a service calls only the
+// services it declares, and a channel's services and what they call form a
+// graph with no cycle (`carbondb_svc_channel::calls`).
+pub(crate) fn call_effect(caller: Rc<ServiceCall>, input: Value, timeout: Duration, reply: crate::Reply) {
   let carbon = Rc::clone(caller.carbon());
   let made = Call::from_key(input["key"].as_str().unwrap_or_default()).and_then(|call| {
     let actor = match input.get("as").filter(|_| caller.call.confined) {
@@ -538,31 +568,25 @@ pub(crate) fn call_effect(caller: Rc<ServiceCall>, input: Value, reply: crate::R
     Ok(made) => made,
     Err(error) => return reply(Err(error)),
   };
-  let awaiting: Vec<String> = caller.awaiting().iter().cloned().chain(std::iter::once(caller.space().id.clone())).collect();
-  let target = carbon.service_space(&space, &call).and_then(|target| match call.writes() && waits_on(&carbon, &target, &awaiting) {
-    true => Err(looped(&call)),
-    false => Ok(target),
-  });
-  match target {
+  match carbon.service_space(&space, &call) {
     Ok(target) => {
       let cause = caller.cause_of(&target).filter(|_| input["caused"] == json!(true));
-      carbon.post(&target, actor, call, input["input"].clone(), cause, awaiting, Box::new(move |settled| reply(settled.map(|settled| settled.value))))
+      carbon.post(&target, actor, call, input["input"].clone(), cause, timeout, Box::new(move |settled| reply(settled.map(|settled| settled.value))))
     }
     Err(error) => reply(Err(error)),
   }
 }
 
-// Whether the op applying in a store waits on a call, whose ops `awaiting`
-// wait on it in turn: one of them is that store's, having made the call
-// directly or through other calls, or the op applying there waits to read
-// one of their stores through `callsync`, until the op making the call applies.
-fn waits_on(carbon: &Rc<Carbon>, target: &ServiceStore, awaiting: &[String]) -> bool {
-  awaiting.contains(&target.id) || awaiting.iter().filter_map(|id| carbon.opened(id)).any(|store| store.holds_a_read_by(&target.id))
+// The account a top-level call's work is charged to, filled by its service's
+// quota; none for `[@carbon]`, the core's own.
+fn account_for(space: &ServiceStore, call: &Call) -> Option<Account> {
+  (!call.confined).then(|| Account::new(space.service().map_or(services::quota::DEFAULT_QUOTA, |service| service.quota)))
 }
 
-// A write posted into a service whose op waits on the call posting it.
-fn looped(call: &Call) -> ServiceError {
-  ServiceError::new(508, "LOOP_DETECTED", format!("{} writes to a service whose op is waiting on this call, which would wait for itself", call.key()))
+// Whether a store stopped because its op read the space `id` through
+// `callsync` while that space was stopped.
+fn stopped_reading(reader: &ServiceStore, id: &str) -> bool {
+  matches!(reader.run_state(), RunState::Stopped { error } if error.details.as_ref().is_some_and(|details| details["stopped"] == json!(id)))
 }
 
 // Calls to a stopped space fail with the failure that stopped it, and so do rows received for it.

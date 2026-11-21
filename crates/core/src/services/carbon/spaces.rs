@@ -16,6 +16,7 @@
 
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,22 +27,26 @@ use crate::calls::service_call::ServiceCall;
 use crate::channels::service::Runs;
 use crate::config::SyncMode;
 use crate::error::{Result, bad_request, internal};
+use crate::ops::effects::timed;
 use crate::{HandlerContext, Reply, Routing, keys};
 use carbondb_service_bindings::signature::claim;
 use carbondb_svc_channel::Named;
 
 // The `create` effect: a new channel, for the identity named or acting, or a
 // new service's store in the caller's channel, created here. It answers the
-// id, the version of the package it runs, and whether it is a channel.
-pub(crate) fn create_effect(caller: Rc<ServiceCall>, input: Value, reply: Reply) {
+// id, the version of the package it runs and the services its service.toml
+// says it calls, which `[channel]` records, and whether it is a channel.
+pub(crate) fn create_effect(caller: Rc<ServiceCall>, input: Value, timeout: Duration, reply: Reply) {
+  let reply = timed(caller.carbon(), "create", timeout, reply);
   let package = input["package"].as_str().unwrap_or_default().to_string();
   let name = input["name"].as_str().map_or_else(|| package.clone(), str::to_string);
   let version = caller.carbon().services().version(&package);
+  let calls = caller.carbon().services().find(&package).map_or_else(Vec::new, |service| service.calls.clone());
   if package != "channel" {
-    return reply(derived_id(&caller, &input).and_then(|id| create_service(&caller, &id, package, name)).map(|id| json!({"space": id, "version": version})));
+    return reply(derived_id(&caller, &input).and_then(|id| create_service(&caller, &id, package, name)).map(|id| json!({"space": id, "version": version, "calls": calls})));
   }
   let identity = input["identity"].as_str().map(str::to_string).or_else(|| caller.actor.identity.clone()).unwrap_or_default();
-  let answer = move |id: String| json!({"space": id, "version": version, "channel": true});
+  let answer = move |id: String| json!({"space": id, "version": version, "calls": calls, "channel": true});
   if caller.carbon().config.sync == SyncMode::None {
     return reply(derived_id(&caller, &input).and_then(|id| caller.carbon().create_channel(&id, &identity).map(|_| answer(id))));
   }
@@ -71,7 +76,8 @@ fn create_service(caller: &Rc<ServiceCall>, id: &str, package: String, name: Str
 
 // The `sign` effect: what a service records only on `[@carbon]`'s word,
 // signed with the acting identity's device key on this device.
-pub(crate) fn sign_effect(caller: Rc<ServiceCall>, input: Value, reply: Reply) {
+// Signing answers at once, so it needs no time of its own.
+pub(crate) fn sign_effect(caller: Rc<ServiceCall>, input: Value, _timeout: Duration, reply: Reply) {
   let signed = acting_identity(&caller).and_then(|identity| caller.carbon().credentials_of(&identity));
   reply(signed.map(|credentials| json!(keys::sign(&credentials, &claim(input["key"].as_str().unwrap_or_default(), &input["recorded"])))))
 }
@@ -95,7 +101,7 @@ pub fn add_service(call: Rc<ServiceCall>) {
   let package = request.package.unwrap_or_else(|| request.name.clone());
   let caller = Rc::clone(&call);
   HandlerContext::effect(call, "create", json!({"package": package, "name": request.name}), Box::new(move |created| {
-    let named = created.map(|created| Named { name: request.name, service: text(&created, "space"), package, version: text(&created, "version") });
+    let named = created.and_then(|created| Ok(Named { name: request.name, service: text(&created, "space"), package, version: text(&created, "version"), calls: serde_json::from_value(created["calls"].clone())? }));
     match named {
       Ok(named) => name_service(caller, named),
       Err(error) => settle(&caller, Err(error)),
@@ -108,7 +114,7 @@ fn name_service(call: Rc<ServiceCall>, named: Named) {
   let recorded = carbondb_svc_channel::signed(&named);
   let caller = Rc::clone(&call);
   HandlerContext::effect(call, "sign", json!({"key": "POST [channel]/services", "recorded": recorded}), Box::new(move |signature| {
-    let input = signature.map(|signature| json!({"name": named.name, "space": named.service, "package": named.package, "version": named.version, "signature": signature}));
+    let input = signature.map(|signature| json!({"name": named.name, "space": named.service, "package": named.package, "version": named.version, "calls": named.calls, "signature": signature}));
     match input {
       Ok(input) => {
         let answering = Rc::clone(&caller);

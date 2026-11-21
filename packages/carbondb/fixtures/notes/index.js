@@ -23,7 +23,7 @@ export const calls = {
       return {id, author: op.author, device: op.device}
     }
   },
-  // Writes, then computes forever, outliving its timeout.
+  // Writes, then computes forever, until its quota is spent.
   'POST [notes]/spin': {
     handler: ({input, op, env: {db}}) => {
       insert(db, op, input.text)

@@ -84,7 +84,7 @@ impl Carbon {
   // calling it, for an answer an app needs synchronously.
   pub fn read_tables<T>(self: &Rc<Self>, space: &str, work: impl FnOnce(&dyn Db) -> Result<T>) -> Result<T> {
     let path = self.store(space)?.store().path().to_path_buf();
-    let window = CallWindow { service: true, op: None };
+    let window = CallWindow { service: true, op: None, account: None };
     let reader = Reader::open(&path)?;
     let read = work(&reader.scoped(window));
     reader.end()?;

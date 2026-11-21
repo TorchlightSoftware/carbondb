@@ -1,6 +1,6 @@
 # A service's lifecycle
 
-A service a channel names runs on every device that holds it. This page follows it on one device: how its package is registered and compiled, how each of its spaces starts before it applies anything, the states it moves through, and the deadline every call to it settles within. What a service is and how a channel names it are in [channels.md](channels.md); how its component runs, in [wasm-services.md](wasm-services.md).
+A service a channel names runs on every device that holds it. This page follows it on one device: how its package is registered and compiled, how each of its spaces starts before it applies anything, the states it moves through, the work each call to it may do, and how long its side effects may take. What a service is and how a channel names it are in [channels.md](channels.md); how its component runs, in [wasm-services.md](wasm-services.md).
 
 ## Registering a package
 
@@ -32,17 +32,23 @@ A space is in one state at a time:
 | `initializing` | It is starting. Its writes wait in its log and its GETs are held. |
 | `idle` | It is ready, with nothing to apply. |
 | `applying` | It is applying one op; others wait their turn in its log, since a service writes one op at a time. |
-| `stopped` | A start step failed, its startup ran out, or a system failure stopped it, such as a full disk, an I/O error or another process holding its file. Every call and watch on it gets a `503 SERVICE_STOPPED` carrying why, and nothing is logged or applied. |
+| `stopped` | A start step failed, its startup ran out, or a system failure stopped it, such as a full disk, an I/O error or another process holding its file, or a service its op reads through `callsync` is stopped. Every call and watch on it gets a `503 SERVICE_STOPPED` carrying why, and nothing is logged or applied; the op it was applying stays pending. |
 
-Once a space is ready, the writes that waited apply in order, then the GETs that were held run. `resume(service)` on a channel handle resumes a stopped space once its cause is fixed: one never set up starts again; any other applies its pending ops again from the first, the op that was applying when it stopped included, and `resume` resolves once the watches on it have run again. An op logged without a result, as after a crash, applies when its space is next ready.
+Once a space is ready, the writes that waited apply in order, then the GETs that were held run. `resume(service)` on a channel handle resumes a stopped space once its cause is fixed: one never set up starts again; any other applies its pending ops again from the first, the op that was applying when it stopped included, and `resume` resolves once the watches on it have run again.
+
+A stop spreads through `callsync`: a space whose op reads a stopped space, or is waiting to read one when it stops, stops too, with the stopped space's id in its error's `details.stopped`, and so on to the spaces reading it. A full disk or a failed drive is a fault of this device, not of the op, so the op is neither refused nor applied: resuming the space that stopped first resumes those that stopped because of it, and their ops apply. An op logged without a result, as after a crash, applies when its space is next ready.
 
 `runState(service)` on a channel handle reads a space's state, and `watchRunState(service, fn)` hears each change; `GET [@carbon]/status` reports the same `state`, and `error` once stopped, for a service and for each service of a channel ([services.md](services.md)).
 
-## Deadlines
+## Quota and timeouts
 
-- **Every call settles within its service's `timeout`,** in milliseconds, 200 by default, or rejects with a `504 TIMED_OUT`. One deadline covers a call and the calls it makes inside it.
-- **It counts the call's own time,** from when its space is ready to take it: at once when it already is, or when the space finishes starting. A slow start never eats into it; starting has its own bound.
-- **Where the call is when it passes:** a write still waiting its turn is answered and then refused when its turn comes, with that 504 as its result, so it never applies after its caller was told it failed; a running write rolls back as though its handler threw; whatever the handler answers later is dropped. A watch whose GET times out gets the error, and runs again after the next commit that writes what it read.
-- **A component that computes without yielding** is made to yield every 10 ms, so its deadline can pass and drop its instance ([wasm-services.md](wasm-services.md)).
+No clock decides what becomes of an op: an op runs however long it takes on this device, whether it was made here or received, so a slow device applies what a fast one did. What a call may do is counted instead, and only side effects are timed.
 
-The core: `crates/core/src/calls/deadline.rs`.
+- **Each call does as much work as its service's `quota` allows,** in milliseconds of work on a reference machine, 20 by default. Work is what its component computes, counted by wasmtime as fuel, and what its statements do, counted by SQLite as VM steps: a millisecond is 5 million fuel or 100,000 steps, as an Intel i7-7700HQ spends them ([op-budgets spike](../spikes/op-budgets/README.md)). Its side effects cost nothing, since they are recorded on its first run and replayed elsewhere. The count is the same on every device, so a call over its quota fails with `422 QUOTA_EXCEEDED` everywhere, and an op over it is refused alike on every replica, with nothing it wrote. A quota gives whoever writes a service a sense of cost, not a deadline: the default is a tenth of the 200 ms a call is meant to take, since services mostly wait on I/O.
+- **A call and the calls it makes inside its op share one quota,** to its own service or as a `callsync` read; a `call` to another service is an op there, under that service's quota. `[@carbon]`, the core's own, has none.
+- **Each value a service's statement makes or reads is at most 2,000,000 bytes,** as Cloudflare D1 allows. One VM step can build a value up to that length, so the limit bounds the work one step does. CarbonDB keeps communication and records; files belong in a store of their own ([file bindings](../stories/backlog/file-bindings.md)).
+- **Each side effect answers within its timeout,** the milliseconds its `service.toml` names under `[effects.<name>]`, or the core's default: 200 for `call` and 2000 for `fetch`, conservative, so a service that needs longer says so. Past it, the effect answers with `504 TIMED_OUT`, recorded as its output like any other.
+- **A `call`'s timeout follows the call it posts,** from when the space it calls is ready to take it, so a slow start never eats into it. When it passes, a write still waiting its turn there is answered and then refused when its turn comes, with that 504 as its result, so it never applies after its caller was told it failed; a running one rolls back as though its handler threw; whatever its handler answers later is dropped. Such a call is refused on its first run, so it is never published.
+- **A component that computes without yielding** is made to yield every 10 ms, so the core goes on with other work meanwhile ([wasm-services.md](wasm-services.md)).
+
+The core: `crates/core/src/services/quota.rs`; the VM steps and the longest value in `crates/core/src/sql/call_window.rs`; fuel in `crates/core/src/wasm/host.rs`; a call's timeout in `crates/core/src/calls/deadline.rs`; every other effect's in `timed`, `crates/core/src/ops/effects.rs`.

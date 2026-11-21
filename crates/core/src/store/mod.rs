@@ -111,6 +111,12 @@ impl Store {
     self.failure.borrow().clone()
   }
 
+  // Meet a system failure from outside the file, such as a space this one
+  // reads having stopped: the space stops as for its own.
+  pub(crate) fn fail(&self, failure: ServiceError) {
+    self.failure.borrow_mut().get_or_insert(failure);
+  }
+
   // Forget the failure once it is fixed by hand, as the space resumes.
   pub fn clear_failure(&self) {
     self.failure.borrow_mut().take();
@@ -544,7 +550,7 @@ mod tests {
   fn records_the_first_system_failure_met_on_any_statement() {
     let (directory, store) = store();
     let holder = hold_lock(&directory.path().join("space.db"));
-    let window = CallWindow { service: true, op: None };
+    let window = CallWindow { service: true, op: None, account: None };
     let error = store.scoped(window).run("CREATE TABLE note (id TEXT PRIMARY KEY) WITHOUT ROWID", &[]).unwrap_err();
     assert_eq!((error.status, error.code.as_str()), (503, "SYSTEM_FAILURE"));
     assert_eq!(store.begin_write().unwrap_err().status, 503);

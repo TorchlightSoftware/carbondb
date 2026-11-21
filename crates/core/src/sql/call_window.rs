@@ -1,11 +1,14 @@
-//! A call window: for the length of one statement, whether it is a service's
-//! and the op it runs within, installed on the connection and then restored.
+//! A call window: for the length of one statement, whether it is a service's,
+//! the op it runs within and the account its work is charged to, installed on
+//! the connection and then restored.
 //!
 //! A service's statements run through `Scoped`, inside its call window: each
 //! is worked out once (`sql`), SQLite's authorizer refuses anything outside
-//! the service's own tables and records what it read (`sql::authorizer`), and
-//! `op_id()` draws from the window's op. The core's own statements run outside
-//! any window, with neither.
+//! the service's own tables and records what it read (`sql::authorizer`),
+//! `op_id()` draws from the window's op, the VM steps it runs are charged to
+//! the call's quota (`services::quota`), stopping it once that is spent, and
+//! no text or blob it makes or reads may be longer than `LONGEST_VALUE`. The
+//! core's own statements run outside any window, with none of these.
 //!
 //! A read through `callsync` runs its statements elsewhere, on a scratch
 //! connection holding the row each looks up as it stood (`store::as_of`), in
@@ -16,25 +19,29 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::AuthContext;
+use rusqlite::limits::Limit;
 use serde_json::Value;
 
 use crate::error::{Result, sqlite};
+use crate::services::quota::{Account, FUEL_PER_STEP, LONGEST_VALUE, STEPS_PER_CHARGE};
 use crate::sql::Statements;
 use crate::sql::authorizer::{Shared, authorize, unrecorded};
 use crate::store::changeset::Row;
 use crate::store::{Failure, all, run};
 use crate::{Db, Op};
 
-// Whether a statement is a service's, and the op it runs within. The core's
-// own statements are neither.
+// Whether a statement is a service's, the op it runs within, and the account
+// its work is charged to, none for `[@carbon]`'s. The core's own statements
+// are none of these.
 #[derive(Debug, Clone, Default)]
 pub struct CallWindow {
   pub service: bool,
   pub op: Option<Op>,
+  pub account: Option<Account>,
 }
 
-// Install the authorizer and `op_id()` on a connection, sharing one record of
-// what its statements may touch and have read.
+// Install the authorizer, `op_id()` and the charging of VM steps on a
+// connection, sharing one record of what its statements may touch and have read.
 pub(crate) fn guard(connection: &Connection) -> Result<Shared> {
   let access = Shared::default();
   let authorizing = Arc::clone(&access);
@@ -48,6 +55,9 @@ pub(crate) fn guard(connection: &Connection) -> Result<Shared> {
       op.map(|op| op_id(&op)).ok_or_else(|| rusqlite::Error::UserFunctionError("op_id() draws a key only inside an op".into()))
     })
     .map_err(sqlite)?;
+  let charging = Arc::clone(&access);
+  let over = move || charging.lock().expect("access").window.account.as_ref().is_some_and(|account| !account.charge(STEPS_PER_CHARGE as u64 * FUEL_PER_STEP));
+  connection.progress_handler(STEPS_PER_CHARGE, Some(over)).map_err(sqlite)?;
   Ok(access)
 }
 
@@ -72,24 +82,33 @@ impl Scoped<'_> {
       true => Some(unrecorded(self.access, || self.statements.get(self.connection, self.failure, sql))?),
       false => None,
     };
-    within(self.access, &self.window, analysed.and_then(|analysed| analysed.looked_up(params)), || work(sql))
+    within(self.connection, self.access, &self.window, analysed.and_then(|analysed| analysed.looked_up(params)), || work(sql))
   }
 }
 
 // Run a statement on a connection inside a call window, then restore the
 // window it replaced and settle what it read: the row it looked up, when the
-// only table it read is that row's, or else the tables it read.
-pub(crate) fn within<T>(access: &Shared, window: &CallWindow, looked_up: Option<Row>, work: impl FnOnce() -> Result<T>) -> Result<T> {
+// only table it read is that row's, or else the tables it read. A service's
+// statement is held to the longest value; one stopped because its call's
+// quota is spent fails with that.
+pub(crate) fn within<T>(connection: &Connection, access: &Shared, window: &CallWindow, looked_up: Option<Row>, work: impl FnOnce() -> Result<T>) -> Result<T> {
   let previous = {
     let mut access = access.lock().expect("access");
     access.settle(None);
     std::mem::replace(&mut access.window, window.clone())
   };
+  let longest = connection.limit(Limit::SQLITE_LIMIT_LENGTH).map_err(sqlite)?;
+  let held = if window.service { LONGEST_VALUE.min(longest) } else { longest };
+  connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, held).map_err(sqlite)?;
   let result = work();
+  connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, longest).map_err(sqlite)?;
   let mut access = access.lock().expect("access");
   access.window = previous;
   access.settle(looked_up);
-  result
+  match &window.account {
+    Some(account) if account.spent() && result.is_err() => Err(account.exceeded()),
+    _ => result,
+  }
 }
 
 impl Db for Scoped<'_> {
@@ -116,7 +135,7 @@ mod tests {
   }
 
   fn chat(op: Option<Op>) -> CallWindow {
-    CallWindow { service: true, op }
+    CallWindow { service: true, op, account: None }
   }
 
   #[test]

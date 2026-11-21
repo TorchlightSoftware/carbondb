@@ -1,0 +1,23 @@
+[package]
+name = "op-budgets"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The core's wasmtime and SQLite, pinned to the same versions: fuel and VM
+# step counts can change between versions.
+[dependencies]
+fallible-iterator = "0.3"
+rusqlite = { version = "=0.39.0", features = ["bundled", "hooks", "limits"] }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["rt"] }
+wasmtime = { version = "=50.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "component-model-async", "async", "std", "wat"] }
+wasmtime-wasi = { version = "=50.0.1", default-features = false, features = ["p2", "p3"] }
+wasmtime-wasi-http = { version = "=50.0.1", default-features = false, features = ["p2", "p3", "default-send-request", "component-model-async"] }
+
+
+# Dependencies build optimized even in test builds, as in the workspace:
+# compiling and running components in an unoptimized wasmtime is slow.
+[profile.dev.package."*"]
+opt-level = 2

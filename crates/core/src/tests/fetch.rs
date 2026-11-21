@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::ops::effects::Made;
-use crate::testing::{Outside, awaited, hanging_up, until};
+use crate::testing::{Outside, awaited, hanging_up, later, until};
 use std::net::TcpListener;
 
 // A personal channel running `[probe]`, which sends requests over wasi:http, and its space.
@@ -118,4 +118,19 @@ fn a_get_fetches_every_time_and_records_nothing() {
     assert_eq!(fetch(&carbon, &identity, "GET", json!([{"url": outside.url("/hello")}])).unwrap(), json!([{"status": 200, "body": "hello"}]));
   }
   assert_eq!(outside.asked(), ["GET /hello", "GET /hello"]);
+}
+
+// A server that never answers: the request is answered with a timeout once
+// the service's timeout for `fetch` passes, 2000 ms when it names none.
+#[test]
+fn a_request_no_server_answers_times_out_after_the_services_timeout_for_fetch() {
+  let (_directory, carbon, timers, identity) = crate::testing::probed();
+  let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+  let requests = json!({"requests": [{"url": format!("http://{}/", silent.local_addr().unwrap())}]});
+  let answer = later(|reply| carbon.call(Some(&identity.personal), Some(&identity.id), "GET [probe]/fetch", requests, reply));
+  until(|| timers.delays().contains(&std::time::Duration::from_millis(2000)));
+  timers.run();
+  until(|| answer.borrow().is_some());
+  let answered = answer.borrow_mut().take().unwrap().unwrap();
+  assert!(answered[0]["error"].as_str().unwrap().contains("did not settle within 2000ms"), "{answered}");
 }

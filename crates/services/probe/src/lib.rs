@@ -6,6 +6,7 @@
 //!   POST /note       insert a note, keyed by the op
 //!   GET /notes       the notes
 //!   POST /trap       panic, trapping the instance
+//!   POST /spin       insert a note, then compute forever, until its quota is spent
 //!   POST /call       make the call in its input, answering what it answered
 //!   POST|GET /fetch  send every request in `requests` ([{url, method, body}],
 //!                    each url http:// or https://)
@@ -42,6 +43,10 @@ fn entry(context: Rc<dyn HandlerContext>) {
       let _ = context.settle(result);
     }
     ("POST", "/trap") => panic!("the probe traps"),
+    ("POST", "/spin") => {
+      let _ = context.run("INSERT INTO note (id, text) VALUES (?, 'spun')", &[json!(context.op().map(|op| op.id()))]);
+      spin()
+    }
     (_, "/fetch") => {
       let result = fetched(context.as_ref());
       let _ = context.settle(result);
@@ -56,6 +61,14 @@ fn entry(context: Rc<dyn HandlerContext>) {
     (method, resource) => {
       let _ = context.settle(Err(unknown(method, resource)));
     }
+  }
+}
+
+// Compute forever: only a quota stops it.
+fn spin() -> ! {
+  let mut turns = 0u64;
+  loop {
+    turns = std::hint::black_box(turns.wrapping_add(1));
   }
 }
 

@@ -15,11 +15,12 @@
 //!   {"callsync": "GET [notes]/run", ..}            the same through `callsync`
 //!   {"call": .., "catch": true}                    either, adding a failure's status instead of failing
 //!   {"call": .., "expect": answer}                 either, failing with a 409 unless it answers `answer`
+//!   {"query": "SELECT .."}                         run a statement of its own, adding its rows to the output
 //!   {"fail": "why"}                                fail with a 409
 //!   {"hang": true}                                 never settle, keeping the call for `hung`
 //!
-//! `GET [notes]/hang` never settles either. `[notes]` must settle within
-//! `NOTES_TIMEOUT`.
+//! `GET [notes]/hang` never settles either. A call `[notes]` makes to another
+//! service must settle within `NOTES_TIMEOUT`.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -29,9 +30,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::{Result, conflict, not_found, unknown};
+use crate::services::Timeouts;
 use crate::{Carbon, Db, HandlerContext, Service};
 
-// `[notes]`'s timeout, unlike the default, so a test sees its own set a call's deadline.
+// `[notes]`'s timeout for `call`, unlike the default, so a test sees its own
+// set the deadline of a call it makes.
 pub const NOTES_TIMEOUT: Duration = Duration::from_millis(100);
 
 thread_local! {
@@ -48,20 +51,26 @@ fn hang(context: Context) {
   HUNG.with(|hung| hung.borrow_mut().push(context));
 }
 
+// The services tests script `[notes]` to call, none of which calls it back.
+pub const NOTES_CALLS: [&str; 4] = ["other", "gauge", "jots", "loud"];
+
 pub fn register_notes(carbon: &Rc<Carbon>) {
-  register_script(carbon, "notes");
+  register_script(carbon, "notes", &NOTES_CALLS);
 }
 
-// The scripted test service under a name of its own, with its own notes.
-pub fn register_script(carbon: &Rc<Carbon>, name: &str) {
-  register_script_making(carbon, name, &[]);
+// The scripted test service under a name of its own, with its own notes,
+// declaring the services it calls.
+pub fn register_script(carbon: &Rc<Carbon>, name: &str, calls: &[&str]) {
+  register_script_making(carbon, name, calls, &[]);
 }
 
-// The scripted test service, declaring the effects it makes again on every run.
-pub fn register_script_making(carbon: &Rc<Carbon>, name: &str, always: &[&str]) {
+// The scripted test service, declaring the services it calls and the effects
+// it makes again on every run.
+pub fn register_script_making(carbon: &Rc<Carbon>, name: &str, calls: &[&str], always: &[&str]) {
   let setup = Rc::new(|db: Rc<dyn Db>| db.run("CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID", &[]).map(|_| ()));
-  let service = Service::replicated(name, &format!("{name}-v1"), Some("db"), NOTES_TIMEOUT, setup, Rc::new(notes));
-  carbon.register(Service { always: always.iter().map(|effect| effect.to_string()).collect(), ..service }).unwrap();
+  let service = Service::replicated(name, &format!("{name}-v1"), Some("db"), Timeouts::default().with("call", NOTES_TIMEOUT), setup, Rc::new(notes));
+  let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+  carbon.register(Service { calls: named(calls), always: named(always), ..service }).unwrap();
 }
 
 pub fn texts(db: &dyn Db) -> Result<Value> {
@@ -144,6 +153,8 @@ fn step(context: Context, mut script: VecDeque<Value>, mut output: Vec<Value>) {
     seen(context.as_ref()).map(|texts| output.push(texts))
   } else if let Some(key) = next.get("get") {
     context.get("SELECT text FROM note WHERE id = ?", std::slice::from_ref(key)).map(|row| output.push(row["text"].clone()))
+  } else if let Some(sql) = next["query"].as_str() {
+    context.all(sql, &[]).map(|rows| output.push(json!(rows)))
   } else if let Some(why) = next["fail"].as_str() {
     Err(conflict(why))
   } else if next.get("hang").is_some() {
