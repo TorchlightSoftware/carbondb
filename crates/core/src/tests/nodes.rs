@@ -1,6 +1,6 @@
 use super::*;
 use p2panda_encryption::traits::KeyBundle;
-use crate::testing::{awaited, found, reopen, replicated, texts, until};
+use crate::testing::{awaited, found, on_awaited, reopen, replicated, texts, until};
 
 // An identity's node, once it has started.
 fn node(carbon: &Rc<crate::Carbon>, identity: &str) -> std::sync::Arc<p2panda::Node> {
@@ -102,4 +102,65 @@ fn a_message_that_fails_the_check_is_kept_as_evidence_and_one_not_yet_admissible
   assert!(failed().contains("unlisted device"));
   assert_eq!(held(), 1, "the early one waits for the clock");
   assert_eq!(texts(notes.store()).unwrap(), json!([]), "none of them applied");
+}
+
+// The keys of the pairings a channel's log keeps.
+fn pairings(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
+  let rows = carbon.channel(channel).unwrap().log().reader().unwrap().all("SELECT key FROM carbon_pairing ORDER BY key", &[]).unwrap();
+  rows.iter().map(|row| row["key"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn an_invitation_runs_until_it_is_cancelled_and_again_after_a_restart() {
+  let (directory, carbon) = replicated();
+  let identity = alice(&carbon);
+  let invite = || on_awaited(&carbon, &identity.channel, &identity, "POST [identity]/invite", json!({"name": "Laptop", "tags": ["mobile"]})).unwrap();
+  let (first, second) = (invite(), invite());
+  let keys = |invited: &[&Value]| { let mut keys: Vec<String> = invited.iter().map(|invited| invited["invitation"].as_str().unwrap().to_string()).collect(); keys.sort(); keys };
+  assert_eq!(pairings(&carbon, &identity.channel), keys(&[&first, &second]));
+  let listed = on(&carbon, &identity.channel, &identity, "GET [identity]/invitations", Value::Null).unwrap();
+  assert_eq!((listed[0]["name"].clone(), listed[0]["tags"].clone(), listed[0]["by"].clone()), (json!("Laptop"), json!(["mobile"]), json!(identity.device)));
+  let code = crate::nodes::codes::Code::decode(first["code"].as_str().unwrap()).unwrap();
+  assert!(matches!(code, crate::nodes::codes::Code::Invitation { admits: crate::nodes::codes::Admits::Device, .. }));
+
+  let cancel = format!("DELETE [identity]/invitations/{}", first["invitation"].as_str().unwrap());
+  assert_eq!(on_awaited(&carbon, &identity.channel, &identity, &cancel, Value::Null).unwrap(), json!({}));
+  assert_eq!(pairings(&carbon, &identity.channel), keys(&[&second]));
+  assert!(!carbon.pairing_runs(first["invitation"].as_str().unwrap()));
+  assert_eq!(on_awaited(&carbon, &identity.channel, &identity, &cancel, Value::Null).unwrap_err().status, 404);
+  let spent = json!({"code": "scanned", "invitation": first["invitation"]});
+  assert_eq!(on_awaited(&carbon, &identity.channel, &identity, "POST [identity]/welcome", spent).unwrap_err().status, 404, "a cancelled invitation welcomes no one");
+
+  drop(carbon);
+  let carbon = reopen(&directory);
+  until(|| carbon.pairing_runs(second["invitation"].as_str().unwrap()));
+}
+
+#[test]
+fn a_device_asks_to_join_until_it_stops_or_its_code_expires_and_again_after_a_restart() {
+  let (directory, carbon, timers) = crate::testing::syncing_timed("mode = \"ref\"\nmdns = \"off\"");
+  let ask = || awaited(|answer| carbon.call(None, None, "POST [@carbon]/request", Value::Null, answer)).unwrap();
+  let asked = ask();
+  let device = asked["device"].as_str().unwrap().to_string();
+  let crate::nodes::codes::Code::Device { member, .. } = crate::nodes::codes::Code::decode(asked["code"].as_str().unwrap()).unwrap() else { panic!("a device's code") };
+  assert_eq!(crate::nodes::codes::member(&member).unwrap().id().to_hex(), device, "the code shows the device asking, with its key bundle");
+  assert_eq!(pairings(&carbon, "system"), std::slice::from_ref(&device));
+  node(&carbon, &device);
+
+  let stop = format!("DELETE [@carbon]/requests/{device}");
+  assert_eq!(awaited(|answer| carbon.call(None, None, &stop, Value::Null, answer)).unwrap(), json!({}));
+  assert_eq!(pairings(&carbon, "system"), Vec::<String>::new());
+  assert_eq!(awaited(|ready| carbon.with_node(&device, ready)).unwrap_err().status, 404, "a device that stopped asking runs no node");
+  assert_eq!(awaited(|answer| carbon.call(None, None, &stop, Value::Null, answer)).unwrap_err().status, 404);
+
+  let expiring = ask()["device"].as_str().unwrap().to_string();
+  timers.pass(crate::nodes::pairing::EXPIRES);
+  assert_eq!(pairings(&carbon, "system"), Vec::<String>::new(), "an expired code asks no more");
+  assert_eq!(awaited(|ready| carbon.with_node(&expiring, ready)).unwrap_err().status, 404);
+
+  let waiting = ask()["device"].as_str().unwrap().to_string();
+  drop(carbon);
+  let carbon = reopen(&directory);
+  until(|| carbon.pairing_runs(&waiting));
+  assert_eq!(node(&carbon, &waiting).id().to_hex(), waiting, "it asks again on a node under its own key");
 }

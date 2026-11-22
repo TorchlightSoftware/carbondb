@@ -19,6 +19,7 @@ use carbondb_service_bindings::migrations::Migration;
 pub const MIGRATIONS: &[Migration] = &[
   ("log/0001_channel_log", include_str!("../../migrations/log/0001_channel_log.sql")),
   ("log/0002_reads", include_str!("../../migrations/log/0002_reads.sql")),
+  ("log/0003_pairings", include_str!("../../migrations/log/0003_pairings.sql")),
 ];
 
 // Whether a channel is synced with peers or is this device's own.

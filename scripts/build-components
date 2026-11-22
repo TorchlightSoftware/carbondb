@@ -6,7 +6,7 @@
 # committed component is older than its sources.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-builtins=(channel identity)
+builtins=(channel identity list)
 fixtures=(probe)
 packages=$(printf -- '-p carbondb-svc-%s ' "${builtins[@]}" "${fixtures[@]}")
 cargo build --quiet --target wasm32-wasip2 --profile component $packages

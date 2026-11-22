@@ -1,4 +1,14 @@
 name = "identity"
+# Its list, which says which devices act for the identity.
+calls = ["list"]
 
 [[sql]]
 binding = "db"
+
+# Welcoming a device registers its key bundle with this device's node and
+# starts answering it; inviting one starts listening for it.
+[effects.welcome]
+timeout = 2000
+
+[effects.invite]
+timeout = 2000

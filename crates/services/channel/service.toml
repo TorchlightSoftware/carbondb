@@ -2,3 +2,17 @@ name = "channel"
 
 [[sql]]
 binding = "db"
+
+# Inviting, welcoming, requesting and accepting each start this device's node
+# listening or answering on a pairing topic.
+[effects.invite]
+timeout = 2000
+
+[effects.welcome]
+timeout = 2000
+
+[effects.request]
+timeout = 2000
+
+[effects.accept]
+timeout = 2000

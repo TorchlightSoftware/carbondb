@@ -71,14 +71,14 @@ team:service [channel]
 
 ## Alice adds members
 
-Being added to a team does not add someone to the company, so each person is invited to both. Tom is shown; Sally joins FooCorp and Marketing, and Hank and Forest join FooCorp and Service, the same way. Single-node, these fail as unreachable.
+Being added to a team does not add someone to the company, so each person is invited to both. Tom is shown; Sally joins FooCorp and Marketing, and Hank and Forest join FooCorp and Service, the same way. Single-node, these fail with `501 SINGLE_NODE`.
 
 ```
 company:foo-corp [channel]
-  POST [channel]/members {contact:tom, access:'write'}     # -> invite: an invitation key joins as a member; answers {invitation, code}; any medium may carry the code
+  POST [channel]/invite {contact:'tom', access:'write'}     # -> answers {invitation, code, expires}; only this device answers the code, once; any medium may carry it
 
 team:sales [channel]
-  POST [channel]/members {contact:tom, access:'write'}     # -> invite
+  POST [channel]/invite {contact:'tom', access:'write'}     # -> another invitation
 ```
 
 ## Tom starts from zero and joins
@@ -91,40 +91,51 @@ system
 
 identity:tom [channel]
   POST [channel]/origin {kind:'identity', name:'tom', manage:[identity:tom]}
-  POST [channel]/services {name:'identity', space, package:'identity', version, calls, signature:signed}
+  POST [channel]/services {name:'list', space, package:'list', version, calls, signature:signed}
+  POST [channel]/services {name:'identity', space, package:'identity', version, calls:['list'], signature:signed}
   POST [channel]/ref {channel:personal:tom, kind:'personal', name:'tom', slug:'tom'}
   POST [channel]/seal
 
 identity:tom [identity]
-  POST [identity]/origin {device:'zxcv305', name:'TomPhone', tags:['manage']}
+  POST [identity]/origin {device:'zxcv305', name:'TomPhone', tags:['manage'], bundle}   # -> callsync POST [list]/origin
+
+identity:tom [list]
+  POST [list]/origin {device:'zxcv305', bundle}              # Tom's id is this list's; publishes the entry to the list's stream
 
 personal:tom [channel]
   POST [channel]/origin {kind:'personal', name:'tom', manage:[identity:tom]}
-  POST [channel]/join {code:'foocorp-code'}                 # -> join: answers FooCorp's channel, kind and name; then the ref here
+  POST [channel]/accept {code:'foocorp-code'}               # asks the device that made the invitation; answers {request, expires}
 
+# on Alice's device that invited him, once Tom asks and his list names the device he asked from
 company:foo-corp [channel]
-  # Not yet defined: the op that records Tom as a member once he accepts, and when a manager's device replaces the invitation key with his devices
+  POST [channel]/welcome {code, invitation}                 # spends the invitation; records Tom at 'write'; answers Tom with FooCorp's channel, kind and name
+
+# on TomPhone, once answered
+personal:tom [channel]
+  POST [channel]/ref {channel:company:foo-corp, kind:'company', name:'FooCorp'}
+
+# Alice's device then adds the devices Tom's list names to FooCorp's space, at 'write'
 ```
 
-Not yet defined: how Tom joins Sales. `POST [channel]/join` needs `manage` on the channel it runs on, so Tom cannot join from FooCorp's handle, which already points to Sales; joining from his personal channel would put a ref to Sales there.
+Not yet defined: how Tom joins Sales. Accepting writes a ref in the channel it runs on, which needs `manage` there, so Tom cannot accept from FooCorp's handle, which already points to Sales; accepting from his personal channel would put a ref to Sales there.
 
 ## Tom adds a second device
 
-Needs peers; single-node, `POST [@carbon]/devices` and `POST [@carbon]/enroll` fail with `501 SINGLE_NODE`.
+Needs peers; single-node, `POST [@carbon]/request` and `POST [identity]/welcome` fail with `501 SINGLE_NODE`.
 
 ```
-# on TomTablet, showing a code
+# on TomTablet, asking to join and showing a code
 system
-  POST [@carbon]/devices                                     # generates the key pair and starts its node; answers {code:'tom-code', device:'qwer117'}
+  POST [@carbon]/request                                     # generates the key pair and starts its node; answers {code:'tom-code', device:'qwer117', expires}
 
 # on TomPhone, scanning it
-identity:tom (local)
-  POST [@carbon]/enroll {code:'tom-code', name:'TomTablet', tags:[]}   # -> lists it; then adds it to every space of Tom's and sends it the identity
-
 identity:tom [identity]
-  POST [identity]/devices {pubkey:'qwer117', name:'TomTablet', tags:[], signature:signed}
+  POST [identity]/welcome {code:'tom-code', name:'TomTablet', tags:[]}   # registers its key bundle; answers it with the identity; -> callsync POST [list]/authors
 
-# on TomTablet, once the identity arrives
+identity:tom [list]
+  POST [list]/authors {device:'qwer117', bundle}              # publishes the entry
+
+# on TomTablet, once answered
 system
   POST [@carbon]/identity {slug:'tom', device:'qwer117', joining:'qwer117'}   # records the identity; its node becomes Tom's
 
@@ -142,16 +153,16 @@ team:sales (local)
   GET [@carbon]/status                                       # what Tom may do there depends on his access
 ```
 
-Enrolling adds TomTablet to every service of Tom's own and personal channels. Adding it to FooCorp's and Sales's services needs a device with `manage` there online ([member devices](backlog/member-devices.md)). The other way round, TomPhone showing a code and TomTablet scanning it with `POST [@carbon]/identity {slug, code, device}`, is not yet defined ([story 2](02-add-device.md)).
+Tom's own devices add TomTablet to Tom's own and personal channels' spaces as his list names it. Adding it to FooCorp's and Sales's spaces needs a device of one of their managers online, which reads Tom's list. The other way round, TomPhone inviting with `POST [identity]/invite` and TomTablet accepting with `POST [@carbon]/accept`, takes the same steps from the welcome on.
 
 ## Notes
 
 - A `[channel]` ref only points; it grants nothing. Reaching a channel needs both the refs to exist and access to the channel, and what is possible there depends on that access. Which teams to show someone is up to the services running in the channel.
 - A ref to a new channel is written by `POST [@carbon]/channel` through `POST [channel]/ref` in the channel it was called on, before the new channel's origin.
-- `POST [identity]/origin` and `POST [identity]/devices` record a device's public key with its name and tags, all in `[identity]`, which only the person's own devices share. Its private key stays in `system`.
-- `[identity]` in an identity's own channel is CarbonDB's own service for the identity's origin and devices. The `[identity]` FooCorp names is the app's own role service, registered on the device as `roles`. Names resolve per channel, so they never collide; a package name is still device-wide, so an app cannot register a package called `identity`.
+- `[list]` publishes each device's public key and key bundle; `[identity]` keeps its name and tags, which only the person's own devices share. Its private key stays in `system`.
+- `[identity]` in an identity's own channel is CarbonDB's own service for the identity's origin and what it notes of its devices. The `[identity]` FooCorp names is the app's own role service, registered on the device as `roles`. Names resolve per channel, so they never collide; a package name is still device-wide, so an app cannot register a package called `identity`.
 - `manage` is CarbonDB's own permission, per channel. CarbonDB maps it onto p2panda's Manage, which p2panda grants only to individual devices.
-- `manage:[identity:alice]` on Alice's own channel lists the identity itself; its id is known before its origin is written, since it is derived from the first device's key.
+- `manage:[identity:alice]` on Alice's own channel lists the identity itself; its id is known before its origin is written, since it is its list's, derived from the first device's key.
 - `manage:[company:foo-corp]` stands for FooCorp's managers: a manage entry naming a channel is recorded in the child as the identities it expands to. Not built.
 - `manage:[]` means no one may change the channel: add services or members, or delete it.
 - `cascade` lives on the ref. `remove` means losing access to FooCorp removes access to Sales; `delete` means deleting FooCorp deletes Sales, given manage rights there. Without `delete`, Sales stays.

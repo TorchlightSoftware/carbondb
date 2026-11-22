@@ -64,8 +64,10 @@ export const calls = {
       throw conflict('Refused after granting')
     }
   },
-  // An effect this device cannot carry out alone.
-  'POST [notes]/reach': {handler: ({effect}) => effect('invite', {contact: 'sally'})},
+  // An effect no device carries out.
+  'POST [notes]/reach': {handler: ({effect}) => effect('broadcast', {to: 'everyone'})},
+  // An effect only the builtin services make.
+  'POST [notes]/pair': {handler: ({effect}) => effect('invite', {})},
   'POST [notes]/unawaited': {
     handler: ({call}) => {
       call('POST [notes]/notes', {text: 'late'}).catch(() => {})

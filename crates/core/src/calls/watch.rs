@@ -203,11 +203,15 @@ impl Carbon {
 
   // A commit to a space wrote these tables: each watch that read one runs
   // again, and when the space syncs, what it applied of this device's is
-  // published and the messages held are offered again, since a commit may
-  // list a device (`crate::nodes`). Returns the watches it owes a run.
+  // published, a channel whose members changed adds their devices, and the
+  // messages held are offered again (`crate::nodes`). Returns the watches it
+  // owes a run.
   pub(crate) fn committed(self: &Rc<Self>, space: &str, tables: &[String]) -> Vec<WatchId> {
     if let Some(store) = self.opened(space) {
       self.publish(&store.channel.id);
+      if store.channel.id == space && tables.iter().any(|table| table == "member") {
+        self.admit_members(space);
+      }
     }
     self.offer_all_held();
     let watches = self.watches.on(space);

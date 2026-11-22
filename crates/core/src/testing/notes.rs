@@ -176,9 +176,10 @@ fn step(context: Context, mut script: VecDeque<Value>, mut output: Vec<Value>) {
         let _ = caller.settle(Err(error));
       }
     });
-    return match next["callsync"].as_str() {
-      Some(key) => context.callsync(key, next["input"].clone(), answered),
-      None => context.call(next["call"].as_str().unwrap(), next["input"].clone(), answered),
+    return match (next["callsync"].as_str(), next["effect"].as_str()) {
+      (Some(key), _) => context.callsync(key, next["input"].clone(), answered),
+      (None, Some(name)) => context.effect(name, next["input"].clone(), answered),
+      (None, None) => context.call(next["call"].as_str().unwrap(), next["input"].clone(), answered),
     };
   };
   match done {

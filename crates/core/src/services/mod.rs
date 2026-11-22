@@ -1,5 +1,5 @@
 //! The services this device runs: `[@carbon]`, the one the core implements
-//! itself; the builtin packages `[channel]` and `[identity]`; and the app
+//! itself; the builtin packages `[channel]`, `[identity]` and `[list]`; and the app
 //! services the runtime registers at startup. A service is its name, whether
 //! it is local (`[@name]`, run once on this device) or replicated, its
 //! version, its `sql` binding, its quota, the work each call to it may do
@@ -33,7 +33,11 @@ use quota::Quota;
 // `scripts/build-components` built and packaged from `crates/services/`. Each
 // is versioned by the hash of its bytes, so devices on different releases of
 // CarbonDB agree whenever a builtin is unchanged.
-pub const BUILTINS: [(&str, &[u8]); 2] = [("channel", include_bytes!("../../builtins/channel.wasm")), ("identity", include_bytes!("../../builtins/identity.wasm"))];
+pub const BUILTINS: [(&str, &[u8]); 3] = [
+  ("channel", include_bytes!("../../builtins/channel.wasm")),
+  ("identity", include_bytes!("../../builtins/identity.wasm")),
+  ("list", include_bytes!("../../builtins/list.wasm")),
+];
 
 // How long a side effect may take to answer when its service.toml names no
 // timeout for it: conservative, so a service that needs longer says so.

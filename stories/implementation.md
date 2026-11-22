@@ -1,6 +1,6 @@
 # CarbonDB first draft: implementation notes
 
-Status: agreed — single-node built (build steps 1 and 2): the whole app interface, each service with its own SQLite file, op log and results, channels naming their services, calls between services and other effects made once and recorded on the op's log row, `fetch`, watches, every service a WebAssembly component, and each service's lifecycle, quotas and timeouts, explained in [docs/](../docs/); rewind and replay built on a single device (step 4, first half), in [docs/replication.md](../docs/replication.md); the HTTP adapter (step 3) is app code, not built; p2panda sync's first milestone, an identity's devices enrolling and syncing, built and explained in [docs/sync.md](../docs/sync.md); what follows in [p2panda-sync.md](p2panda-sync.md)
+Status: agreed — single-node built (build steps 1 and 2): the whole app interface, each service with its own SQLite file, op log and results, channels naming their services, calls between services and other effects made once and recorded on the op's log row, `fetch`, watches, every service a WebAssembly component, and each service's lifecycle, quotas and timeouts, explained in [docs/](../docs/); rewind and replay built on a single device (step 4, first half), in [docs/replication.md](../docs/replication.md); the HTTP adapter (step 3) is app code, not built; p2panda sync's first milestone, an identity's devices joining and syncing, built and explained in [docs/sync.md](../docs/sync.md); what follows in [p2panda-sync.md](p2panda-sync.md)
 
 This is everything we agreed that the code has to honour, gathered in one place for whoever builds the first draft. The numbered stories say what a person cannot do yet, [docs/services.md](../docs/services.md) lists the builtin calls, and [oplog-examples.md](oplog-examples.md) shows them in use. This file covers what happens underneath. Where older notes disagree with it, this file wins.
 
@@ -13,7 +13,7 @@ The spec is the app interface: what an app calls and what CarbonDB guarantees in
 3. **A small JS HTTP adapter** in front of [chat]. Not built: the tests call a channel handle directly, and an adapter is app code (see [Remote access stays outside CarbonDB](#remote-access-stays-outside-carbondb)).
 4. **Replicated mode:** rewind and p2panda spaces, switched on by config with no change to the app. Rewind and replay are built on a single device ([docs/replication.md](../docs/replication.md)); syncing over p2panda is planned in [p2panda-sync.md](p2panda-sync.md).
 
-The hello world is create a channel, add [chat] to it, post, edit, delete, list and watch, on single-node CarbonDB. Adding a member and joining ([story 7](07-add-members.md)) arrive with replicated mode. Richer service runtimes come later on the same app interface.
+The hello world is create a channel, add [chat] to it, post, edit, delete, list and watch, on single-node CarbonDB. Adding a member and joining arrive with replicated mode ([docs/sync.md](../docs/sync.md#joining)). Richer service runtimes come later on the same app interface.
 
 ## The app interface
 
@@ -37,7 +37,7 @@ mode = "none"   # single-node: no p2panda node is started
 - The same app interface and builtin services, on the Rust core with no p2panda and no network.
 - Identities, channels, services and refs exist locally, so handles reach channels the same way.
 - The op log is kept from the first draft, so local calls and synced ops share one apply path from the start.
-- Effects this device can make alone run: calling a service, and requests to the world outside. Effects that need peers have no handler and fail with `503 UNREACHABLE`: `POST [channel]/members`, `DELETE [channel]/members/:identity`, `DELETE [channel]/invitations/:invitation`, `POST [channel]/join`, `POST [channel]/leave`, `POST [channel]/manage`, and `POST [@carbon]/sync/start` and `/sync/stop`. `POST [@carbon]/identity` with a `code`, `POST [@carbon]/devices` and `POST [@carbon]/enroll` fail with `501 SINGLE_NODE`.
+- Effects this device can make alone run: calling a service, and requests to the world outside. Joining an identity or a channel needs peers and fails with `501 SINGLE_NODE`; the effects not built yet, such as removing a member or leaving, have no handler and fail with `503 UNREACHABLE`.
 - `GET [@carbon]/status` answers `sync: 'off'`, `peers: []`, and `manage` access for a channel the acting identity manages, `write` otherwise, since nothing else answers who has access.
 - A single-node instance cannot switch to replicated later. Its data does not carry over.
 
@@ -63,9 +63,7 @@ The long-term case still fits: peers who should call a channel's services remote
 
 None of this has run on real p2panda nodes yet. Each item is a design risk for replicated mode, so test it early:
 
-- The invitation flow in [story 7](07-add-members.md): the invitation key added as a member, the bearer joining as it at once, a manager's device later replacing it with the invitee's devices, and the new member reading earlier messages.
 - rusqlite 0.39.0 beside a live p2panda node in one binary. So far it has only compiled and inverted a changeset beside sqlx-sqlite 0.9.0 in a scratch crate.
-- Each of a person's devices added directly to each service's space in a channel, including a device added after the channel was created, and the cost of that as channels hold more services.
 - Ops at or below a removal cutoff reaching every replica (see [the backlog test](backlog/verify-replica-op-sets.md)).
 - Rewind cost under realistic load: ops per service, how deep a late op lands, changeset storage and apply latency. Performance claims are measured, not estimated.
 
@@ -80,7 +78,7 @@ None of this has run on real p2panda nodes yet. Each item is a design risk for r
 ## Files on disk
 
 - The TOML file names the system database, which holds the identities on this device with their secret keys, the system log of `[@carbon]` calls on the system handle, and the spaces this device holds: for each, the package that runs it, the name its channel calls it by, and its channel. `configure` reads it once, and no other call takes a directory.
-- Each service's space, a channel's own `[channel]` included, is one SQLite file beside the system database, named by its id.
+- Each service's store, a channel's own `[channel]` included, is one SQLite file in its identity's directory, named by its id, beside its channel's log.
 - Each identity has its own p2panda store file beside it, because a p2panda node takes one set of credentials and one machine may hold several unlinkable identities. That means one p2panda node per identity on a device. A node signs with the identity's device key on this device, and keeps p2panda's X25519 identity secret beside that key in the system database.
 - A service's op log and results live in its own file, beside its tables, so they commit atomically with its writes. The session records every table but CarbonDB's own, using rusqlite's `table_filter`.
 - The core's own tables, named `carbon_` (the op log and results in every service's file, and the identities and spaces in the system database), move forward by migrations, tracked in `carbon_migrations` and applied in one transaction when the file opens. The system database's file applies a service's migrations, then its own. Until 1.0 these migrations may be consolidated, and development databases deleted when they are.
@@ -125,7 +123,7 @@ What a handler does outside its own service's tables is an effect: calling anoth
 - An effect is made once, on the op's first run, on the device that made it. Its output, success or failure, is recorded on the op's log row, in the order the handler asked for it, when the first run settles, and travels with the op. The core never interprets an output; the service decides what is a failure.
 - Every later run, on another device or after a rewind here, gets the recorded outputs in order instead of making the effects again. A run asking for more effects than the first run made gets an unreachable failure, the same on every replica.
 - A service declares its effects in its `service.toml`, `[effects.<name>] replicate = "never"` (the default) or `"always"`, which makes the effect again on every run on every replica, never recorded.
-- One table holds each effect this device makes by name: `call` and `fetch`, open to any service. Any other effect fails as unreachable. Creating a space and enrolling a device are not effects but steps of `[@carbon]`'s own ops, which only the core makes ([docs/sync.md](../docs/sync.md)).
+- One table holds each effect this device makes by name, with who may ask for it: `call` and `fetch`, open to any service; `create` and `sign`, only `[@carbon]`'s; and the effects by which devices join identities and identities channels, and `[list]` publishes, only the builtins' ([docs/replication.md](../docs/replication.md)). Any other effect fails as unreachable.
 - A call's answer is what the other service answered on this device at that moment. Within a channel, the op a call makes is bound to the caller's op, its cause, and follows it: undone when the cause is refused, published only once it applied ([docs/replication.md](../docs/replication.md#causes)). Across channels only delivery is guaranteed. Report-back is rejected: a caller that needs the current answer asks again.
 - A call to a service this device holds no copy of that it can run, being pull-only or not a member, fails as unreachable, the same on every run.
 
@@ -203,15 +201,11 @@ A test harness runs the same ops on two fresh databases in different delivery or
 
 ## Identity and devices
 
-- An identity is a channel running only `[identity]`, plus `[channel]` for its one ref, to the personal channel. It is shared only by the person's own devices, never with anyone else, and nothing nests under it but the personal channel. It is sealed at founding: `POST [channel]/origin`, its ref to the personal channel, then `POST [channel]/seal`, after which its `[channel]` refuses every op, the same on every replica.
-- `[identity]` holds the identity's origin and its devices, each with its public key, name and tags, private to the person's devices. Only the identity itself adds, renames or retags its devices.
-- The identity id is the hash of `POST [identity]/origin` with the first device's public key, signed by that device, so it stays the same as keys rotate.
-- `POST [@carbon]/enroll` adds a device: the existing device lists it with `POST [identity]/devices`, which records its key, name and tags only with a signature by the op's device key, then adds it to every service of the identity's own channel, its `[channel]` included, and of its personal channel, at manage, as a p2panda membership change, which the seal does not stop. A service added later gets every device of the identity, added by the device whose `[@carbon]` op adds it.
-- p2panda's intended shape is an identity as a group of its devices, added to a space once. p2panda's high-level API refuses write through a group, so for now CarbonDB adds each device to each service's space directly ([upstream group write](backlog/upstream-group-write.md)), and a member's new device needs a manager of each shared channel online ([member devices](backlog/member-devices.md)).
+What is built is explained in [docs/channels.md](../docs/channels.md#an-identitys-two-channels) and [docs/sync.md](../docs/sync.md#joining): an identity's own channel runs `[list]`, which publishes the devices that act for it and whose id is the identity's, and `[identity]`, which keeps their private names and tags; a device joins by request and welcome, or by invitation and acceptance; and a manager's device adds each member's devices to a shared channel's space as their lists name them.
+
+- p2panda's intended shape is an identity as a group of its devices, added to a space once. p2panda's high-level API refuses write through a group, so for now CarbonDB adds each device to each channel's space directly ([upstream group write](backlog/upstream-group-write.md)), and a member's new device joins a shared channel only once a manager's device is online.
 - p2panda does not implement Manage for a group, so CarbonDB's own manage, per identity, maps onto each device acting for it.
-- An identity's own devices tie a device to its identity through the devices `[identity]` lists, since they all hold the identity's own channel. How a peer in a shared channel ties a device to its identity, without reading the identity's own channel, is not yet defined; it was the p2panda group before devices were added directly.
 - The paper key is an `[identity]` entry only, and stays out of p2panda until recovery is designed ([backlog](backlog/paper-key.md)).
-- Device additions commute, so this log needs no rewind for the current stories.
 - Prefer Keybase semantics unless there is a well-justified reason to diverge. Having no server is one such divergence.
 
 ### No secrets in replicated ops
@@ -221,7 +215,7 @@ A test harness runs the same ops on two fresh databases in different delivery or
 
 ### Publishing an identity
 
-Deferred with the public record of an identity's devices ([backlog](backlog/public-identity-proofs.md)), and `GET [@carbon]/identity/export`, which is not built. The earlier design: private by default; an export of signed ops the app posts out of band, verified offline from the origin through each device that authorized the next; and `publish = true` under `[identity]` in the TOML file serving it to subscribers. Now that `[identity]` keeps the devices' private names and tags beside their keys, what an export holds is not yet defined.
+An identity's list is public to anyone who knows the identity: it publishes each device's key and key bundle, signed, on a stream its id names ([docs/services.md](../docs/services.md#list)). Proofs an identity publishes in it, and an export of it to post elsewhere, are in the [backlog](backlog/public-identity-proofs.md).
 
 ## Members, access and manage
 
@@ -229,10 +223,10 @@ Deferred with the public record of an identity's devices ([backlog](backlog/publ
 - A device's access to a channel's services is the lower of what its identity is granted on the channel and what its own policy accepts (`device:CloudflareRelay [pull]`), so users configure blind relays. Where a person sets a device's policy is not yet defined.
 - `[channel]` records the channel's members, its pending invitations and its manage list, replicated so every member sees them. p2panda enforces access on each service's space; each change to it is an effect of the `[channel]` op, made once on the device that made it.
 - Membership decides access only. When a device syncs is set separately, and what a member may call is decided by roles in the app's own service. Triggers on `[space]` were dropped; how a role service learns of membership changes is not yet defined.
-- Members get `write` unless `POST [channel]/members` passes another access level.
+- Members get `write` unless `POST [channel]/invite` or `POST [channel]/welcome` passes another access level.
 - Pull members hold a service's space but receive no group secrets, so they cannot read it. Read and Write apply to the whole channel, so a member holds every service in it: peers can enforce write limits by re-running handlers, but not read limits.
 - A channel is a document-level boundary whose members all see the full state of its services. Data that must stay partitioned inside an organization goes in another channel.
-- `manage` is CarbonDB's own permission, per channel, set at creation, carried on the origin op, and extended with `POST [channel]/manage`. It maps onto p2panda's Manage, which p2panda checks against direct members, so each managing device must be a direct Manage member of each service's space in the channel.
+- `manage` is CarbonDB's own permission, per channel, set at creation, carried on the origin op, and extended with `POST [channel]/manage`. It maps onto p2panda's Manage, which p2panda checks against direct members, so each managing device must be a direct Manage member of the channel's space.
 - `manage` defaults to the calling identity.
 - An empty manage list means no one may change the channel: add services or members, or delete it. The channel dissolves when all members leave.
 - A manage entry naming a company is also recorded in the child as the identities it expands to, because a handler cannot read another channel deterministically. Not built.
@@ -241,16 +235,7 @@ Deferred with the public record of an identity's devices ([backlog](backlog/publ
 
 ## Invitations
 
-- What carries an invitation is purposely undefined. An invitation is a self-contained value that any medium can carry, and for now that means a QR code or a copied code. There is no inbox.
-- What a contact holds is not yet defined.
-- `POST [channel]/members` takes a contact and an access level and returns `{invitation, code}`. `POST [channel]/join` takes the code, on the channel that will point to the joined one, by default the personal channel.
-- An invitation works through an invitation key: the inviting manager adds the key as a member when inviting, and the code carries its secret as a bearer token. The bearer joins as that key at once, and a manager's device later replaces it with the invitee's own devices. Cancelling an invitation, `DELETE [channel]/invitations/:invitation`, removes the key.
-- Invitations are replicated in the channel: every member sees which are pending (`GET [channel]/invitations`), and a manager can cancel one.
-- The code carries the proof every member's device checks an acceptance against, so validating it needs no manager online. Adding the invitee's devices in p2panda takes a device with manage on the channel, the same limit as a member's new device.
-- An invitation need not carry the invitee's device keys: they are exchanged in the initial handshake.
-- Joining writes a ref to the joined channel in the calling channel. Which op records the invitee as a member once they accept is not yet defined.
-- Channel membership must not be revealed to anyone who asks, so CarbonDB must not rely on subscribing to a service's space to learn who is in it.
-- A node's iroh relays come from the TOML file and from its identity's relay devices; the TOML file offers default bootstraps and each identity chooses its own; a configured bootstrap is also a well-known place to post invites ([docs/sync.md](../docs/sync.md#network-settings), [p2panda-sync.md](p2panda-sync.md#nodes-and-network)).
+Built, in both directions, as [docs/sync.md](../docs/sync.md#joining) explains: what carries a code is purposely undefined, so a code is a JSON token any medium can carry, and there is no inbox; both sides must be online; only the device that made an invitation answers it, once. What a contact holds is not yet defined. Channel membership must not be revealed to anyone who asks, so CarbonDB must not rely on subscribing to a channel's space to learn who is in it. A node's iroh relays come from the TOML file and from its identity's relay devices; the TOML file offers default bootstraps and each identity chooses its own; a configured bootstrap is also a well-known place to post invitations ([docs/sync.md](../docs/sync.md#network-settings), [p2panda-sync.md](p2panda-sync.md#nodes-and-network)).
 
 ## Removing a member and leaving
 

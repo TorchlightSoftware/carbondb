@@ -479,6 +479,7 @@ dependencies = [
  "carbondb-service-bindings",
  "carbondb-svc-channel",
  "carbondb-svc-identity",
+ "carbondb-svc-list",
  "getrandom 0.4.3",
  "http",
  "http-body-util",
@@ -540,6 +541,15 @@ dependencies = [
 
 [[package]]
 name = "carbondb-svc-identity"
+version = "0.1.0"
+dependencies = [
+ "carbondb-service-bindings",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "carbondb-svc-list"
 version = "0.1.0"
 dependencies = [
  "carbondb-service-bindings",

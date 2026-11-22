@@ -1,8 +1,8 @@
 # Sync: how devices carry ops over p2panda
 
-This is for anyone working on how CarbonDB moves a channel's ops between devices: which p2panda node does what, how a channel's p2panda space comes to exist, what this device publishes and when, what it does with what arrives, how a new device joins an identity, and how a device comes to hold the channels it should. How replicas then reach the same state, whatever order ops arrive in, is [replication.md](replication.md).
+This is for anyone working on how CarbonDB moves a channel's ops between devices: which p2panda node does what, how a channel's p2panda space comes to exist, what this device publishes and when, how lists publish which devices act for each identity, what it does with what arrives, how a device joins an identity and an identity a channel, and how a device comes to hold the channels it should. How replicas then reach the same state, whatever order ops arrive in, is [replication.md](replication.md).
 
-What is built is the flow a person first takes: found an identity on one device, enroll a second device in it, add a service to the personal channel, and use it from both. The tests in `crates/core/src/tests/milestone.rs` run that flow with two devices in one process, over mDNS alone, through a relay with mDNS off, and with a configured bootstrap. What comes next is planned in [stories/p2panda-sync.md](../stories/p2panda-sync.md).
+What is built is the flow a person first takes: found an identity on one device, welcome a second device into it, add a service to the personal channel, and use it from both; and identities joining each other's channels, by invitation or by request, with each member's new devices following. The tests in `crates/core/src/tests/milestone.rs` run the first flow with two devices in one process, over mDNS alone, through a relay with mDNS off, and with a configured bootstrap, and the second with three devices through a relay. What comes next is planned in [stories/p2panda-sync.md](../stories/p2panda-sync.md).
 
 ## What p2panda gives, and what it does not
 
@@ -15,6 +15,7 @@ CarbonDB uses p2panda 0.8.1, on iroh 1.4.1:
 - **Own messages echo back**, marked as published here; publishing into a space answers no operation hash.
 - **Credentials** are an Ed25519 signing key and an X25519 identity secret. They can be generated or deserialized, not built from keys given to p2panda.
 - **No direct channel between two devices.** An ephemeral stream broadcasts signed, unstored messages to whoever subscribes to its topic, 4096 bytes by default.
+- **Streams outside spaces.** A stream on a topic carries signed, unencrypted operations to whoever follows the topic, kept and synced like a space's, with no access control: each operation carries only its verified author.
 
 ## Nodes
 
@@ -32,7 +33,7 @@ CarbonDB fixes its own network id, the explicit ack policy and the bind addresse
 - `bootstrap`: nodes to begin discovery from, each a node id and the relay that reaches it. Until an identity records a choice of its own, its node uses these.
 - `mdns`: `active` (the default), `passive` or `off`.
 
-CarbonDB names no relay or bootstrap of its own. Neither is needed on one LAN, where a code plus mDNS is enough; across networks a relay is, since without one a node is reachable only at an address its peer already knows. An enrollment code stands in for bootstrap: it carries the new device's relay URL, which the device scanning it adds at once.
+CarbonDB names no relay or bootstrap of its own. Neither is needed on one LAN, where a code plus mDNS is enough; across networks a relay is, since without one a node is reachable only at an address its peer already knows. A pairing code stands in for bootstrap: it says where to reach the device that made it, through its relay, and names the bootstraps that device knows, which the device using it adds at once.
 
 ## Channels and their spaces
 
@@ -41,6 +42,10 @@ Each channel is one p2panda space, whose messages are the ops of the channel's o
 A channel's id is its p2panda space's when this device syncs, and derives from the op that created it single-node; a service's store is named by an id derived from the op that created it. Only `[@carbon]` creates either, by its `create` effect, and then names what it created by the channel's own ops, `POST [channel]/services` or `POST [channel]/ref`, from which every replica reads the id. `[@carbon]`'s ops replay on every replica like any op, their effects' recorded outputs with them, so a replica creates nothing again: it holds what the channel's committed state names. When a `[@carbon]` op is refused on its first run, what its `create` effects made is deleted and its p2panda space no longer followed.
 
 The system is a local channel, its log never published: it has no p2panda space.
+
+## Lists
+
+An identity's list says which devices act for it (`[list]`, [services.md](services.md#list)). Its entries are published to a p2panda stream on a topic the list's id names, signed by the device whose op wrote each and not encrypted, so anyone who knows the identity can follow it without being in any of its channels (`crate::nodes::lists`). Each node follows its own identity's list, which also serves it to others, and the lists of the identities it meets: whose ops it receives, and who are members of a channel it manages. It reads each stream from the start whenever it opens, and keeps what arrived in memory; a list's authors are read back from its entries in the channel's order, the origin first, each later author listed by one listed before it, so whatever else anyone publishes on the topic counts for nothing. Each author entry carries the device's p2panda key bundle, which a manager needs to add the device to a space. A single-node CarbonDB publishes nothing.
 
 ## Publishing
 
@@ -52,12 +57,12 @@ Every message that arrives on a channel's space passes one check before its log,
 
 - recomputes the op's hash from its envelope and time;
 - checks that its device is its p2panda author;
-- checks that its device belongs to its author identity: the identity's first device, whose key the identity's id derives from, or a device the identity's `[identity]` lists on this device.
+- checks that its device acts for its author identity, as the identity's list names it: its first device, whose key the identity's id derives from, or a device listed since. The receiving identity's node follows that list from then on.
 
 Nothing more: the p2panda signature covers the effects, which the op's hash does not, and the version is checked when the op applies. What does not pass:
 
 - A message that fails is kept as evidence in its channel's log (`carbon_error`), never applied, and acknowledged once kept: keyed by its p2panda operation hash, since the op hash it claims is unproven and logging under it could block the genuine op, with the signed operation, its author, when it arrived and which check it failed.
-- A message whose device is not yet listed is held, unacknowledged, and offered again after every commit, since the op listing a newly enrolled device can arrive later, from another space; after two hours it fails as an unlisted device.
+- A message whose device is not yet listed is held, unacknowledged, and offered again after every commit and whenever a list's authors change, since the entry listing a newly welcomed device can arrive later; after two hours it fails as an unlisted device.
 - A message more than five minutes ahead of this device's clock is held and offered again once the clock has caught up.
 
 An author's later messages wait behind one of theirs that is held, since an acknowledgement is a high-water mark per author log. A device's own published op that p2panda echoes back is already logged, and is acknowledged at once.
@@ -66,14 +71,18 @@ An author's later messages wait behind one of theirs that is held, since an ackn
 
 In the `ref` sync mode, the default, a node holds each identity's own channel, and every channel the channels it holds point to, with every service they name (`crate::nodes::load`). It watches `GET [channel]/refs` and `GET [channel]/services` on each channel it holds; a watch answers as soon as it is registered, so the same watches load everything at start and whatever appears later, as the ops naming it apply. A channel this device does not hold yet is created here and its p2panda space joined, which completes once a device of the identity adds this one; a service's store is opened, running the package registered under its name, and takes up what the channel's log addresses to it. The `all` and `manual` modes are not built.
 
-## Enrolling a device
+## Joining
 
-The new device shows a code, and a device already in the identity scans it (`crate::nodes::pairing`; [story 2](../stories/02-add-device.md)):
+A device joins an identity, and an identity a channel, by pairing (`crate::nodes::pairing`): one side hands the other a code out of band, a JSON token the app shows as a QR code or text, and CarbonDB carries none itself (`crate::nodes::codes`). Either the joining side asks, showing a request code that a device already in scans to welcome it; or a device already in invites, and the joining side accepts its code. Both sides must be online and reach each other, which the code says how to: the node that made it, through its relay, and the bootstraps it knows. Every code carries a pairing secret, which names an ephemeral topic both sides then meet on, every message sealed with it; it expires after two days.
 
-1. `POST [@carbon]/devices`, on the new device's system handle, makes its key pair, starts its node and answers `{code, device}`. The code carries the device's p2panda member, p2panda's 305-byte encoding of its device key and key bundle, cross-signed; a pairing secret; and its relay URL if it names one.
-2. `POST [@carbon]/enroll {code, name, tags}`, on the existing device's handle of the identity, is a `[@carbon]` op in the identity's own channel. It lists the device in `[identity]` with `POST [identity]/devices`, signed by its `sign` effect with this device's key, which `[identity]` checks against the op's device; then its `enroll` effect has the identity's node register the new device's key bundle and add it to every channel's space the node follows, and the call answers. The node then answers the new device's announcements on an ephemeral topic the pairing secret names with the identity and its channels, sealed with that secret, until the code expires. The op replays on the identity's other devices, its effects recorded.
-3. The new device announces itself on that topic until the identity arrives, then its core records the identity by an op on its system handle (`POST [@carbon]/identity` with `joining`), its node becomes the identity's, and the `ref` sync mode loads the rest. The app sees it in `GET [@carbon]/identities`; the core can watch that, but the app's system handle offers no watches yet. A code expires after ten minutes.
+A pairing is one of three roles on a device, kept in the log of the channel it was made in (`carbon_pairing`), the system's for a device asking, so it runs again after a restart until it ends or expires:
+
+- **Asking**: the joining side asks on the topic, again and again since nothing there is stored, until a device already in answers; then it records what it joined by an op. A new device asks under a key pair of its own, generated on its system handle by `POST [@carbon]/request` or `POST [@carbon]/accept`, on a node started under that key; once answered with the identity, its core records it by `POST [@carbon]/identity` with `joining`, its node becomes the identity's, and the `ref` sync mode loads the rest. An identity asks from one of its channels, by `POST [channel]/request` or `POST [channel]/accept`; once answered with the channel, its device writes a ref to it there by `POST [channel]/ref`, and the `ref` sync mode loads it.
+- **Inviting**: the device that made an invitation, by `POST [identity]/invite` or `POST [channel]/invite`, waits on the topic for the joining side to ask, once, and then welcomes it by an op on the identity's or the channel's handle, `POST [identity]/welcome` or `POST [channel]/welcome` with the invitation, as though it had scanned a request code. A device asking says its p2panda member; an identity asking is welcomed only once its list names the device it asked from. Only that device answers an invitation, which keeps it to one use; cancelling it ends it there, and a welcome naming a cancelled or spent invitation is refused.
+- **Answering**: `POST [identity]/welcome` or `POST [channel]/welcome`, by its `welcome` effect, has this device reach the joining side and answer its asks with the identity or the channel it joined. Welcoming a device also registers its key bundle with the identity's node and lists it in the identity's list; welcoming an identity records it as a member, and this device follows its list.
+
+The effects these ops make (`invite`, `uninvite`, `welcome`, `request`, `unrequest`, `accept`, and `[list]`'s `publish`) only the builtin services may ask for. Each is made once, by the device that made the op, and replays with its output recorded.
 
 ## Which devices hold which channels
 
-For now every device an identity's `[identity]` lists is a member, at `manage`, of every channel's space the identity's node syncs: its own and personal channels, and those added after a device enrolled (`crate::nodes::members`). The device whose `[@carbon]` op calls for a change makes it, once: enrolling a device adds it to every channel's space the identity's node follows, and a channel `[@carbon]` creates gets every listed device as it is followed. Whenever a device follows a channel's space it also adds the listed devices missing from it, which repairs what a crash cut short; adding a member already added changes nothing. The assignment policy that will place an identity's devices by their tags is planned in [stories/p2panda-sync.md](../stories/p2panda-sync.md).
+A channel records its members as identities, each at an access level, never their devices, which are each identity's list's to say. p2panda adds devices to a space one by one, and only a device at `manage` adds any, so a device of a manager of the channel, whenever it is online, follows each member's list and adds the devices it names that the channel's space lacks, at the member's access, registering each one's key bundle from the list first (`crate::nodes::members`): as the channel is followed, as its members change, and as a member's list changes. An identity's own and personal channels name the identity as their one member, at `manage`, so its devices add each other there the same way. Adding a device already added changes nothing, so this also repairs what a crash cut short. It is best effort, relying on a manager's device being online, until p2panda lets an identity act as a group of its devices ([upstream group write](../stories/backlog/upstream-group-write.md)). The assignment policy that will place an identity's devices by their tags is planned in [stories/p2panda-sync.md](../stories/p2panda-sync.md).

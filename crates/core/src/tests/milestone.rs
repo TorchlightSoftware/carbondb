@@ -1,7 +1,7 @@
 //! The first milestone: the flow a person takes, two devices in one process,
 //! in each network configuration: mDNS alone, as on one LAN, skipped where
 //! the host offers no multicast, as some CI containers do; an iroh relay
-//! the test runs on localhost, with mDNS off, the enrollment code standing in
+//! the test runs on localhost, with mDNS off, the pairing code standing in
 //! for bootstrap; and a configured bootstrap, a third p2panda node behind the
 //! same relay. The relay serves plain HTTP in dev mode, since p2panda's node
 //! builder offers no way to trust a self-signed certificate.
@@ -13,7 +13,7 @@ use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 
 use super::*;
 use crate::nodes::runtime;
-use crate::testing::{awaited, found, on_awaited, register_script, syncing, texts, until_within};
+use crate::testing::{awaited, found, on, on_awaited, register_script, syncing, texts, until_within};
 
 // How long two devices may take to find each other and sync.
 const NETWORK: Duration = Duration::from_secs(60);
@@ -29,22 +29,24 @@ fn identities(carbon: &Rc<crate::Carbon>) -> Value {
   call_now(carbon, carbon.system(), &Actor::default(), "GET [@carbon]/identities", Value::Null).unwrap().value
 }
 
-// Create an identity on device 1, enroll device 2 in it, add [chat] to the
-// personal channel, and chat between the two, both syncing as `sync` says.
+// Create an identity on device 1, have device 2 ask to join it and device 1
+// welcome it, add [chat] to the personal channel, and chat between the two,
+// both syncing as `sync` says.
 fn flow(sync: &str) {
   let (_first, one) = syncing(sync);
   let (_second, two) = syncing(sync);
   register_script(&one, "chat", &[]);
   register_script(&two, "chat", &[]);
 
-  // Device 1 founds alice; device 2 shows a code, which device 1 scans.
+  // Device 1 founds alice; device 2 asks to join, showing a code, which device 1 scans.
   let alice = found(&one, "alice", &[]);
-  let shown = awaited(|answer| two.call(None, None, "POST [@carbon]/devices", Value::Null, answer)).unwrap();
-  let enrolled = on_awaited(&one, &alice.channel, &alice, "POST [@carbon]/enroll", json!({"code": shown["code"], "name": "Laptop", "tags": []})).unwrap();
-  assert_eq!(enrolled["pubkey"], shown["device"]);
+  let shown = awaited(|answer| two.call(None, None, "POST [@carbon]/request", Value::Null, answer)).unwrap();
+  let welcomed = on_awaited(&one, &alice.channel, &alice, "POST [identity]/welcome", json!({"code": shown["code"], "name": "Laptop", "tags": []})).unwrap();
+  assert_eq!(welcomed["pubkey"], shown["device"]);
 
-  // Device 2 joins alice, under its own device key.
+  // Device 2 joins alice, under its own device key, which alice's list names.
   until_within(NETWORK, || identities(&two)[0]["id"] == json!(alice.id));
+  assert_eq!(on(&one, &alice.channel, &alice, "GET [list]/authors", Value::Null).unwrap().as_array().unwrap().len(), 2);
   assert_eq!(identities(&two)[0]["device"], shown["device"]);
   let laptop = crate::Identity { device: shown["device"].as_str().unwrap().to_string(), ..alice.clone() };
 
@@ -83,7 +85,7 @@ fn no_multicast() -> Option<String> {
 }
 
 #[test]
-fn one_identity_enrolls_a_second_device_and_chats_between_them_over_mdns() {
+fn one_identity_welcomes_a_second_device_and_chats_between_them_over_mdns() {
   if let Some(why) = no_multicast() {
     return eprintln!("skipped: mDNS needs multicast, which this host does not offer ({why})");
   }
@@ -91,7 +93,7 @@ fn one_identity_enrolls_a_second_device_and_chats_between_them_over_mdns() {
 }
 
 #[test]
-fn one_identity_enrolls_a_second_device_and_chats_between_them_through_a_relay_and_a_bootstrap() {
+fn one_identity_welcomes_a_second_device_and_chats_between_them_through_a_relay_and_a_bootstrap() {
   let (_relay, url) = relay();
   let (_node, node) = bootstrap(&url);
   let configurations = [
@@ -99,4 +101,58 @@ fn one_identity_enrolls_a_second_device_and_chats_between_them_through_a_relay_a
     format!("mode = \"ref\"\nmdns = \"off\"\nrelays = [\"{url}\"]\nbootstrap = [{{node = \"{node}\", relay = \"{url}\"}}]"),
   ];
   configurations.iter().for_each(|sync| flow(sync));
+}
+
+// The identities a channel names as members, on a device.
+fn members(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
+  let read = || carbon.read_tables(channel, |db| db.all("SELECT identity FROM member ORDER BY identity", &[]));
+  read().map(|rows| rows.iter().map(|row| row["identity"].as_str().unwrap().to_string()).collect()).unwrap_or_default()
+}
+
+// Whether a device holds a channel and the service it names `[name]`.
+fn holds(carbon: &Rc<crate::Carbon>, channel: &str, name: &str) -> bool {
+  carbon.named(channel, name).is_ok()
+}
+
+// A channel alice creates in her personal channel, running [chat]: its id.
+fn chat_channel(carbon: &Rc<crate::Carbon>, alice: &crate::Identity, name: &str) -> String {
+  let created = on_awaited(carbon, &alice.personal, alice, "POST [@carbon]/channel", json!({"name": name})).unwrap();
+  let channel = created["channel"].as_str().unwrap().to_string();
+  on_awaited(carbon, &channel, alice, "POST [@carbon]/services", json!({"name": "chat"})).unwrap();
+  channel
+}
+
+#[test]
+fn identities_join_channels_both_ways_and_a_members_new_device_follows_its_list() {
+  let (_relay, url) = relay();
+  let sync = format!("mode = \"ref\"\nmdns = \"off\"\nrelays = [\"{url}\"]");
+  let ((_phone, phone), (_sallys, sallys), (_laptop, laptop)) = (syncing(&sync), syncing(&sync), syncing(&sync));
+  [&phone, &sallys, &laptop].iter().for_each(|carbon| register_script(carbon, "chat", &[]));
+  let alice = found(&phone, "alice", &[]);
+  let sally = found(&sallys, "sally", &[]);
+  let room = chat_channel(&phone, &alice, "Room");
+
+  // Alice invites sally into the room; sally accepts from her personal channel.
+  let invited = on_awaited(&phone, &room, &alice, "POST [channel]/invite", json!({"contact": "sally"})).unwrap();
+  on_awaited(&sallys, &sally.personal, &sally, "POST [channel]/accept", json!({"code": invited["code"]})).unwrap();
+  until_within(NETWORK, || members(&phone, &room).contains(&sally.id) && holds(&sallys, &room, "chat"));
+  assert_eq!(on(&phone, &room, &alice, "GET [channel]/invitations", Value::Null).unwrap(), json!([]), "an accepted invitation is spent");
+  on_awaited(&sallys, &room, &sally, "POST [chat]/run", json!({"do": [{"insert": "from sally"}]})).unwrap();
+  until_within(NETWORK, || chat(&phone, &room) == ["from sally"]);
+
+  // Sally invites her laptop, which joins the room as her list comes to name it.
+  let invitation = on_awaited(&sallys, &sally.channel, &sally, "POST [identity]/invite", json!({"name": "Laptop"})).unwrap();
+  let accepted = awaited(|answer| laptop.call(None, None, "POST [@carbon]/accept", json!({"code": invitation["code"]}), answer)).unwrap();
+  until_within(NETWORK, || identities(&laptop)[0]["id"] == json!(sally.id));
+  let sallys_laptop = crate::Identity { device: accepted["device"].as_str().unwrap().to_string(), ..sally.clone() };
+  until_within(NETWORK, || holds(&laptop, &room, "chat"));
+  on_awaited(&laptop, &room, &sallys_laptop, "POST [chat]/run", json!({"do": [{"insert": "from sally's laptop"}]})).unwrap();
+  until_within(NETWORK, || chat(&phone, &room) == ["from sally", "from sally's laptop"]);
+
+  // Sally asks to join alice's desk, showing a code, which alice scans to welcome her.
+  let desk = chat_channel(&phone, &alice, "Desk");
+  let asked = on_awaited(&sallys, &sally.personal, &sally, "POST [channel]/request", json!({})).unwrap();
+  let welcomed = on_awaited(&phone, &desk, &alice, "POST [channel]/welcome", json!({"code": asked["code"]})).unwrap();
+  assert_eq!(welcomed, json!({"identity": sally.id, "access": "write"}));
+  until_within(NETWORK, || holds(&sallys, &desk, "chat") && holds(&laptop, &desk, "chat"));
 }

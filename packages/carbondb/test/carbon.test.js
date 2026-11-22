@@ -215,8 +215,9 @@ describe('calls', () => {
     {key: 'not a key', status: 400, why: 'something that is not a service key'},
     {key: 'GET [@elsewhere]/x', status: 404, why: 'a local service this device does not run'},
     {key: 'POST [@carbon]/status', status: 404, why: 'a [@carbon] call it does not answer'},
-    {key: 'POST [channel]/members', status: 503, why: 'a call that needs peers'},
-    {key: 'POST [notes]/reach', status: 503, why: 'an effect a handler makes that needs peers'}
+    {key: 'POST [channel]/invite', status: 501, why: 'a call that pairs, on a device that does not sync'},
+    {key: 'POST [notes]/reach', status: 503, why: 'an effect no device carries out'},
+    {key: 'POST [notes]/pair', status: 403, why: 'an effect only the builtin services make'}
   ]
 
   for (const {key, status, why} of refused) {

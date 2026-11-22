@@ -16,7 +16,7 @@ fn probe(carbon: &Rc<crate::Carbon>, identity: &crate::Identity, key: &str, inpu
 fn every_committed_component_was_built_from_its_sources_as_they_are() {
   let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
   let bindings = [root.join("crates/service-bindings/src"), root.join("crates/service-bindings/wit")];
-  for (name, directory) in [("channel", "builtins"), ("identity", "builtins"), ("probe", "fixtures")] {
+  for (name, directory) in [("channel", "builtins"), ("identity", "builtins"), ("list", "builtins"), ("probe", "fixtures")] {
     let roots: Vec<_> = std::iter::once(root.join("crates/services").join(name)).chain(bindings.iter().cloned()).collect();
     let built = std::fs::read_to_string(root.join("crates/core").join(directory).join(format!("{name}.source"))).unwrap();
     assert_eq!(built.trim(), sources(&roots).unwrap(), "{name} is stale: run scripts/build-components");

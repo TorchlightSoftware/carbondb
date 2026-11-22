@@ -1,0 +1,8 @@
+name = "list"
+
+[[sql]]
+binding = "db"
+
+# Publishing an entry opens the list's stream on this device's node the first time.
+[effects.publish]
+timeout = 2000

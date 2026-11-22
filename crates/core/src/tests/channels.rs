@@ -80,8 +80,16 @@ fn a_channel_names_a_service_only_on_carbons_signed_word() {
   let claimed = json!({"name": "copy", "space": notes.id, "package": "notes", "version": "notes-v1", "calls": [], "signature": "00"});
   let refused = on(&carbon, &room, &identity, "POST [channel]/services", claimed).unwrap_err();
   assert_eq!((refused.status, refused.message.as_str()), (403, "POST [channel]/services records only what [@carbon] signed with the op's device key"));
-  let listed = on(&carbon, &identity.channel, &identity, "POST [identity]/devices", json!({"pubkey": "b2", "name": "Laptop", "signature": "00"})).unwrap_err();
-  assert_eq!(listed.status, 403);
+}
+
+#[test]
+fn only_a_builtin_service_makes_the_effects_that_pair_and_publish() {
+  let (_directory, carbon) = carbon();
+  let identity = alice(&carbon);
+  for effect in ["invite", "welcome", "accept", "request", "publish"] {
+    let refused = on(&carbon, &identity.personal, &identity, "POST [notes]/run", json!({"do": [{"effect": effect, "input": {}}]})).unwrap_err();
+    assert_eq!((refused.status, refused.message.clone()), (403, format!("Only a builtin service makes the effect {effect}")));
+  }
 }
 
 #[test]
@@ -103,12 +111,16 @@ fn refuses_what_needs_peers_and_what_breaks_the_rules() {
   let identity = alice(&carbon);
   let alice_on = |key: &str, input: Value| on(&carbon, &identity.personal, &identity, key, input).unwrap_err().code;
   let cases = [
-    ("POST [channel]/members", json!({"contact": "sally", "access": "write"}), "UNREACHABLE"),
-    ("POST [channel]/join", json!({"code": "scanned"}), "UNREACHABLE"),
+    ("POST [channel]/invite", json!({"contact": "sally", "access": "write"}), "SINGLE_NODE"),
+    ("POST [channel]/invite", json!({"access": "owner"}), "BAD_REQUEST"),
+    ("POST [channel]/accept", json!({"code": "scanned"}), "SINGLE_NODE"),
+    ("POST [channel]/request", json!({}), "SINGLE_NODE"),
+    ("POST [channel]/welcome", json!({"code": "scanned"}), "SINGLE_NODE"),
+    ("POST [channel]/welcome", json!({"code": "scanned", "invitation": "i1"}), "NOT_FOUND"),
     ("POST [channel]/leave", json!({}), "UNREACHABLE"),
     ("POST [channel]/manage", json!({"add": ["sally"]}), "UNREACHABLE"),
     ("DELETE [channel]/members/sally", Value::Null, "UNREACHABLE"),
-    ("DELETE [channel]/invitations/i1", Value::Null, "UNREACHABLE"),
+    ("DELETE [channel]/invitations/i1", Value::Null, "NOT_FOUND"),
     ("POST [channel]/origin", json!({"kind": "team", "name": "x", "manage": []}), "CONFLICT"),
     ("POST [channel]/ref", json!({"channel": "c1"}), "BAD_REQUEST"),
     ("POST [channel]/ref", json!({"channel": "c1", "kind": "team", "name": "!!"}), "BAD_REQUEST"),

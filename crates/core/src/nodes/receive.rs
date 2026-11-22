@@ -4,17 +4,18 @@
 //! acknowledged once its row is logged.
 //!
 //! The check recomputes the op's hash from its envelope, checks that its
-//! device is its p2panda author, and that its device belongs to its author
-//! identity: the identity's first device, whose key the identity's id derives
-//! from, or a device the identity's `[identity]` lists on this device. The
-//! p2panda signature covers the effects, which the op's hash does not.
+//! device is its p2panda author, and that its device acts for its author
+//! identity, as the identity's list names it (`lists`): its first device,
+//! whose key the identity's id derives from, or one listed since, which the
+//! receiving identity's node follows the list for from then on. The p2panda signature covers the
+//! effects, which the op's hash does not.
 //!
 //! - A message that fails is kept as evidence in its channel's log
 //!   (`carbon_error`), never applied, and acknowledged once kept.
 //! - One whose device is not yet listed is held unacknowledged and offered
-//!   again after every commit, since the op listing a newly enrolled device
-//!   can arrive later, from another space; after `UNLISTED_FOR` it fails as an
-//!   unlisted device.
+//!   again after every commit and whenever a list's authors change, since the
+//!   entry listing a newly welcomed device can arrive later; after
+//!   `UNLISTED_FOR` it fails as an unlisted device.
 //! - One refused for now (425, too far ahead of this device's clock) is held
 //!   and offered again once the clock has caught up.
 //!
@@ -26,8 +27,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use carbondb_svc_identity::id_of;
-use serde_json::json;
 
 use super::spaces::{Arrival, Followed, Held};
 use crate::carbon::Carbon;
@@ -35,9 +34,8 @@ use crate::Op;
 use crate::ops::clock;
 use crate::ops::errors::{self, Evidence};
 use crate::ops::op::hash_holds;
-use crate::services::carbon as local;
 
-// How long a message whose device no `[identity]` lists is held before it fails.
+// How long a message whose device its identity's list does not name is held before it fails.
 pub const UNLISTED_FOR: Duration = Duration::from_secs(2 * 60 * 60);
 
 // What the check makes of a message.
@@ -57,7 +55,7 @@ pub(crate) fn check(author: &str, op: &Op, listed: impl Fn(&str, &str) -> bool) 
   if device != author {
     return Check::Fails("device is not the p2panda author");
   }
-  match id_of(device) == identity || listed(identity, device) {
+  match listed(identity, device) {
     true => Check::Holds,
     false => Check::Unlisted,
   }
@@ -82,6 +80,9 @@ impl Carbon {
       Check::Holds => self.log_message(followed, held),
       Check::Fails(failed) => self.refuse_message(followed, &held.arrival, failed),
       Check::Unlisted => {
+        if let Some(identity) = &held.arrival.row.op.author {
+          self.follow_list(&followed.identity, identity);
+        }
         if !held.expiring {
           self.expire_later(&held.arrival.space, held.arrival.operation);
         }
@@ -155,16 +156,6 @@ impl Carbon {
     let spaces: Vec<String> = self.nodes.spaces.followed_ids().into_iter().filter(|space| self.followed(space).is_some_and(|followed| !followed.held.borrow().is_empty())).collect();
     spaces.iter().for_each(|space| self.offer_held(space));
   }
-
-  // Whether an identity on this device lists a device in its `[identity]`.
-  fn lists(self: &Rc<Self>, identity: &str, device: &str) -> bool {
-    let listed = || -> crate::Result<bool> {
-      let held = local::acting(&self.system.store().reader()?, identity)?;
-      let devices = self.named(&held.channel, "identity")?;
-      self.read_tables(&devices, |db| Ok(!db.get("SELECT 1 AS present FROM device WHERE pubkey = ?", &[json!(device)])?.is_null()))
-    };
-    listed().unwrap_or(false)
-  }
 }
 
 #[cfg(test)]
@@ -172,6 +163,8 @@ mod tests {
   use super::*;
   use crate::ops::op::stamp;
   use crate::{Actor, Call, Routing};
+  use carbondb_svc_list::id_of;
+  use serde_json::json;
 
   fn op(identity: &str, device: &str) -> Op {
     let actor = Actor { identity: Some(identity.into()), device: Some(device.into()) };
@@ -184,8 +177,7 @@ mod tests {
     let identity = id_of(&first);
     let forged = { let honest = op(&identity, &first); Op::new(honest.key, json!({"text": "bye"}), honest.author, honest.device, honest.version, honest.time, honest.hash) };
     let cases = [
-      ("the first device", op(&identity, &first), first.clone(), false, Check::Holds),
-      ("a device [identity] lists", op(&identity, "b2"), "b2".to_string(), true, Check::Holds),
+      ("a device its list names", op(&identity, &first), first.clone(), true, Check::Holds),
       ("a device not yet listed", op(&identity, "b2"), "b2".to_string(), false, Check::Unlisted),
       ("another device as author", op(&identity, &first), "c3".to_string(), true, Check::Fails("device is not the p2panda author")),
       ("a forged input", forged, first.clone(), true, Check::Fails("hash")),

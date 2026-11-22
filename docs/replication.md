@@ -82,9 +82,9 @@ Every replica re-runs every op's handler, but what the handler does outside its 
 - **Replayed after.** Every later run, on another device or after a rewind here, gets the recorded outputs in order instead of making the effects again, even when the handler now asks for something else. A run asking for more effects than the first run made gets an unreachable failure, the same on every replica.
 - **Made again when declared.** A service may declare an effect `replicate = "always"` in its `service.toml`; it is made on every run on every replica and never recorded.
 - **Requests to the outside world.** Every HTTP request a service sends is the `fetch` effect, its whole response recorded (see [wasm-services.md](wasm-services.md#http-through-the-core)).
-- **Who may ask.** Any service may make `call` and `fetch`. Only `[@carbon]` may make `create` (a channel, or a service's store), `sign` (what a service records only on its word) and `enroll` (a device into an identity). An effect this device has no handler for, such as adding a member, fails as unreachable.
+- **Who may ask.** Any service may make `call` and `fetch`. Only `[@carbon]` may make `create` (a channel, or a service's store) and `sign` (what a service records only on its word). Only the builtin services, `[channel]`, `[identity]` and `[list]`, may make the effects by which devices join identities and identities channels, and by which a list publishes ([sync.md](sync.md#joining)). An effect this device has no handler for, such as removing a member, fails as unreachable.
 
-`[@carbon]` runs in every channel, its ops in the channel's log like any service's, so they replay on every replica with their effects recorded: a replica never creates or enrolls anything again. The system is a local channel whose log never replicates.
+`[@carbon]` runs in every channel, its ops in the channel's log like any service's, so they replay on every replica with their effects recorded: a replica never creates anything again, and a welcome or an invitation replayed on another device pairs with no one. The system is a local channel whose log never replicates.
 
 ## Causes
 
@@ -132,7 +132,6 @@ A watch re-runs its GET after every commit that wrote a table it read. Undoing o
 ## Not built yet
 
 - The `append` tag, with which a late insert-only op would apply in place even when a later op read its whole table; today an insert rewinds the later ops that read its whole table, such as a search by another column.
-- Checking received ops at one boundary: their hash recomputed, and their device and author verified.
-- Effects that need peers, which p2panda will carry out: members, invitations, joining and leaving, enrolling a device, sync.
+- Effects that need peers not built yet: removing a member, leaving, changing the manage list, revoking a device, starting and stopping sync.
 - Effects mediated by the WASM boundary for JS services; today a JS handler reaches effects through `effect` and `call`, and nothing stops it doing more.
 - Pruning old changesets, and a window bounding how far back a rewind reaches (see [old ops](../stories/backlog/old-ops.md)).

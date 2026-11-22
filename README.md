@@ -10,7 +10,7 @@ CarbonDB is an experiment in creating a general purpose framework for applicatio
 
 ## Goals
 
-- **Device constellation.** One identity across many devices, with Keybase's ergonomics: enroll a new device by scanning a QR code on one you already have, revoke a lost device, and recover with a paper key.
+- **Device constellation.** One identity across many devices, with Keybase's ergonomics: add a new device by scanning a QR code on one you already have, revoke a lost device, and recover with a paper key.
 - **Chat.** End-to-end encrypted conversations between identities, where every member sees the same messages and conversations keep working while any one member's phone is offline.
 - **Crypto wallet.** The core supplies identity, consent and communication; custody and transactions use the correct primitives for each currency rather than a ledger of our own.
 - **Rust core, thin clients.** Identity, storage, communication and sync are written in Rust, with UI bindings for Flutter and Vue.js first. For the browser, the core runs as WebAssembly or behind a desktop shell.
@@ -75,7 +75,7 @@ async function start(config) {
 The app then calls the channel's service, `lobby.call('POST [chat]/messages', {text: 'hello'})`, and watches it, `lobby.watch('GET [chat]/messages', render)`.
 
 **Built on single-node:**
- - create cryptographic identities KeyBase style, each founded with its first device; more devices enroll over p2panda (below)
+ - create cryptographic identities KeyBase style, each founded with its first device; more devices join over p2panda (below)
  - secret keys stay on device and are never transmitted over the network
  - an identity's own channel, shared only by its devices, and its "personal channel" for apps and data
  - channels for organizations, or friends & family, nested for teams and departments
@@ -89,9 +89,11 @@ The app then calls the channel's service, `lobby.call('POST [chat]/messages', {t
 The interface is in [packages/carbondb/README.md](packages/carbondb/README.md); how it works, in [docs/](docs/).
 
 **Built over p2panda:**
- - each identity runs a p2panda node on its device key; each service is a p2panda space, and its ops travel with their recorded effects
- - a second device enrolls in an identity by the code it shows, then loads the identity's channels and services and syncs them
- - every received op is checked before it is logged; what fails is kept as evidence and never applied
+ - each identity runs a p2panda node on its device key; each channel is a p2panda space, and its ops travel with their recorded effects
+ - each identity publishes the devices that act for it in its list, a signed p2panda stream anyone who knows the identity can read, like a Keybase sigchain: its id is the identity's, and each device is listed by one already listed
+ - a second device joins an identity by a code: it asks and a device already in scans its code to welcome it, or a device already in invites it; then it loads the identity's channels and services and syncs them
+ - an identity joins another's channel the same two ways, by invitation or by request; a manager's device adds each member's devices as their list names them, new ones included
+ - every received op is checked before it is logged, its device against its identity's list; what fails is kept as evidence and never applied
 
 **Next:**
     - fetching packages from peers, the assignment policy, and inviting members to channels ([stories/p2panda-sync.md](stories/p2panda-sync.md)).

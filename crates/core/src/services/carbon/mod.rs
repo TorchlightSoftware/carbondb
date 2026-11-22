@@ -1,10 +1,10 @@
 //! `[@carbon]`, the device's local service: host code that runs once, on this
 //! device, and never replicates. It runs in local spaces: on the system
-//! handle, in the system database, it founds and lists the identities here
-//! and shows a code for this device to join one; on a channel's handle, in
-//! the channel's local space, acting as that handle's identity, it adds a
-//! service or a channel, enrolls a device, and reads the status of the
-//! channel or of one service it names.
+//! handle, in the system database, it founds and lists the identities here,
+//! and has this device ask to join one or accept an invitation to
+//! (`crate::nodes::pairing`); on a channel's handle, in the channel's local
+//! space, acting as that handle's identity, it adds a service or a channel,
+//! and reads the status of the channel or of one service it names.
 //!
 //! It is part of the core, not a service like the others: it reaches keys,
 //! space files, p2panda nodes and the system database directly, and only it
@@ -60,8 +60,9 @@ fn entry(call: Rc<ServiceCall>) {
   };
   match (call.call.method(), call.call.resource.as_str()) {
     ("POST", "/identity") => identities::create(Rc::clone(&call)),
-    ("POST", "/devices") => Rc::clone(call.carbon()).show_code(Rc::clone(&call)),
-    ("POST", "/enroll") => Rc::clone(call.carbon()).enroll(Rc::clone(&call)),
+    ("POST", "/request") => Rc::clone(call.carbon()).request_device(Rc::clone(&call)),
+    ("POST", "/accept") => Rc::clone(call.carbon()).accept_device(Rc::clone(&call)),
+    ("DELETE", resource) if resource.starts_with("/requests/") => answer(Rc::clone(call.carbon()).cancel_device(&resource["/requests/".len()..])),
     ("POST", "/services") => spaces::add_service(Rc::clone(&call)),
     ("POST", "/channel") => spaces::add_channel(Rc::clone(&call)),
     ("GET", "/identities") => answer(identities::list(call.as_ref()).map(|identities| json!(identities))),

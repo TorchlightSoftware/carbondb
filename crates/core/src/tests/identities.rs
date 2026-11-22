@@ -12,6 +12,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
     "create ",
     "call POST [channel]/origin",
     "call POST [@carbon]/services",
+    "call POST [@carbon]/services",
     "call POST [identity]/origin",
     "call POST [@carbon]/channel",
     "call POST [@carbon]/services",
@@ -19,15 +20,19 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
   ];
   assert_eq!(effects, expected, "its own op records every effect it made: its own channel created, then [@carbon] called on each new channel");
   let own_carbon = carbon.carbon_store(&carbon.channel(&identity.channel).unwrap()).unwrap();
-  assert_eq!(logged(&own_carbon), vec!["POST [@carbon]/services", "POST [@carbon]/channel"], "[@carbon] set up the own channel's [identity] and the personal channel there");
+  assert_eq!(logged(&own_carbon), vec!["POST [@carbon]/services", "POST [@carbon]/services", "POST [@carbon]/channel"], "[@carbon] set up the own channel's [list], its [identity] and the personal channel there");
 
   let own = space_now(&carbon, &identity.channel).unwrap();
-  assert_eq!(logged(&own), vec!["POST [channel]/origin", "POST [channel]/services", "POST [channel]/ref", "POST [channel]/seal"]);
+  assert_eq!(logged(&own), vec!["POST [channel]/origin", "POST [channel]/services", "POST [channel]/services", "POST [channel]/ref", "POST [channel]/seal"]);
   assert!(entries(&own).iter().all(|op| op.author == Some(identity.id.clone()) && op.device == Some(identity.device.clone())));
   let answer = |channel: &str, key: &str, input: Value| on(&carbon, channel, &identity, key, input).unwrap();
   assert_eq!(answer(&identity.channel, "GET [channel]/origin", Value::Null), json!({"kind": "identity", "name": "alice", "manage": [identity.id]}));
   assert_eq!(answer(&identity.channel, "GET [identity]/origin", Value::Null), json!({"id": identity.id, "device": identity.device}));
   assert_eq!(answer(&identity.channel, "GET [identity]/devices", Value::Null), json!([{"pubkey": identity.device, "name": "Pixel9", "tags": ["manage"]}]));
+  assert_eq!(answer(&identity.channel, "GET [list]/origin", Value::Null), json!({"id": identity.id, "device": identity.device}), "the identity's id is its list's");
+  assert_eq!(answer(&identity.channel, "GET [list]/authors", Value::Null), json!([{"device": identity.device, "bundle": null}]), "a device that does not sync has no key bundle to publish");
+  let list = service(&carbon, &identity.channel, "list");
+  assert_eq!(logged(&list), vec!["POST [list]/origin"], "[identity] reached its list by callsync");
   assert_eq!(answer(&identity.channel, "GET [channel]/ref", json!({"kind": "personal", "slug": "alice"}))["channel"], json!(identity.personal));
   let sealed = on(&carbon, &identity.channel, &identity, "POST [channel]/ref", json!({"channel": "c1", "kind": "team", "name": "Sales"})).unwrap_err();
   assert_eq!((sealed.status, sealed.message.as_str()), (403, "This channel is sealed and takes no further changes"));
@@ -39,7 +44,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
 }
 
 #[test]
-fn renames_a_device_as_the_identity_itself_and_enrolling_one_needs_peers() {
+fn renames_a_device_as_the_identity_itself_and_pairing_one_needs_peers() {
   let (_directory, carbon) = carbon();
   let identity = alice(&carbon);
   let renamed = on(&carbon, &identity.channel, &identity, &format!("PUT [identity]/devices/{}", identity.device), json!({"name": "Phone", "tags": []})).unwrap();
@@ -48,8 +53,16 @@ fn renames_a_device_as_the_identity_itself_and_enrolling_one_needs_peers() {
   let devices = service(&carbon, &identity.channel, "identity");
   let refused = call_now(&carbon, &devices, &stranger, &format!("PUT [identity]/devices/{}", identity.device), json!({"name": "Mine"})).unwrap_err();
   assert_eq!(refused.status, 403);
-  let enrolling = on(&carbon, &identity.channel, &identity, "POST [@carbon]/enroll", json!({"code": "scanned", "name": "Laptop"})).unwrap_err();
-  assert_eq!((enrolling.status, enrolling.code.as_str()), (501, "SINGLE_NODE"));
+  let pairing = [
+    (Some(&identity.channel), "POST [identity]/invite", json!({"name": "Laptop"})),
+    (Some(&identity.channel), "POST [identity]/welcome", json!({"code": "scanned", "name": "Laptop"})),
+    (None, "POST [@carbon]/request", Value::Null),
+  ];
+  for (channel, key, input) in pairing {
+    let refused = now(|answer| carbon.call(channel.map(String::as_str), Some(&identity.id), key, input, answer)).unwrap_err();
+    assert_eq!((refused.status, refused.code.as_str()), (501, "SINGLE_NODE"), "{key}");
+  }
+  assert_eq!(on(&carbon, &identity.channel, &identity, "GET [identity]/invitations", Value::Null).unwrap(), json!([]), "a refused invitation is not recorded");
 }
 
 #[test]
@@ -97,11 +110,11 @@ fn refuses_a_taken_or_malformed_slug_and_unregistered_services() {
     (json!({"slug": "Alice", "device": "x"}), 400),
     (json!({"slug": "", "device": "x"}), 400),
     (json!({"slug": "sally", "device": "x", "services": ["crm"]}), 400),
-    (json!({"slug": "alice-2", "device": "x", "code": "scanned"}), 501),
+    (json!({"slug": "alice-2", "device": "x", "code": "scanned"}), 400),
   ];
   for (input, status) in cases {
     let error = call_now(&carbon, carbon.system(), &Actor::default(), "POST [@carbon]/identity", input.clone()).unwrap_err();
     assert_eq!(error.status, status, "{input}");
   }
-  assert_eq!(outcomes(carbon.system()), vec![Ok(()), Err(409), Err(400), Err(400), Err(400), Err(501)]);
+  assert_eq!(outcomes(carbon.system()), vec![Ok(()), Err(409), Err(400), Err(400), Err(400), Err(400)]);
 }

@@ -45,20 +45,23 @@ pub(crate) fn create_effect(caller: Rc<ServiceCall>, input: Value, timeout: Dura
   if package != "channel" {
     return reply(derived_id(&caller, &input).and_then(|id| create_service(&caller, &id, package, name)).map(|id| json!({"space": id, "version": version, "calls": calls})));
   }
-  let identity = input["identity"].as_str().map(str::to_string).or_else(|| caller.actor.identity.clone()).unwrap_or_default();
+  let identity = identity_of(&caller, &input);
   let answer = move |id: String| json!({"space": id, "version": version, "calls": calls, "channel": true});
   if caller.carbon().config.sync == SyncMode::None {
     return reply(derived_id(&caller, &input).and_then(|id| caller.carbon().create_channel(&id, &identity).map(|_| answer(id))));
   }
   let creating = Rc::clone(&caller);
-  caller.carbon().create_p2panda_space(&identity.clone(), Box::new(move |created| match created {
-    Ok(id) if !creating.is_live() => {
-      creating.carbon().unfollow(&id);
-      reply(Err(internal(format!("{} ended before its channel was created", creating.call.key()))))
-    }
-    Ok(id) => reply(creating.carbon().create_channel(&id, &identity).map(|_| answer(id))),
-    Err(error) => reply(Err(error)),
-  }));
+  let hold = Box::new(move |id: &str| match creating.is_live() {
+    true => creating.carbon().create_channel(id, &identity).map(|_| ()),
+    false => Err(internal(format!("{} ended before its channel was created", creating.call.key()))),
+  });
+  let carbon = Rc::clone(caller.carbon());
+  carbon.create_p2panda_space(&identity_of(&caller, &input), hold, Box::new(move |created| reply(created.map(answer))));
+}
+
+// The identity a new channel is for: the one named, or the one acting.
+fn identity_of(caller: &ServiceCall, input: &Value) -> String {
+  input["identity"].as_str().map(str::to_string).or_else(|| caller.actor.identity.clone()).unwrap_or_default()
 }
 
 // What a single-node channel, or any service's store, is named: the same on

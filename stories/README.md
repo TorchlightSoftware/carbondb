@@ -13,8 +13,8 @@ CarbonDB lets a service written in the shape of an ordinary backend service (nam
 
 ## Domain Terms
 
-- **Identity**: a person, logically. A record of the device keys added to it and revoked from it, each entry signed by an existing device (Keybase's model). The record is `[identity]`, in the identity's own channel, which runs only `[identity]` (and `[channel]` for its one ref, to the personal channel), is shared only by the person's own devices, and is sealed at founding. Permissions and custody attach to the identity. Its id is the hash of its `POST [identity]/origin` with the first device's public key, so it stays the same as keys rotate; its slug is a local pet name, unique on this machine. The public record of its devices is deferred ([backlog](backlog/public-identity-proofs.md)).
-- **Device**: a physical machine enrolled in one identity. It generates its own keys, which never leave it; it signs, and authorizes subkeys. One machine holding several identities has separate device keys for each, so they cannot be linked. Its metadata (name, tags) is self-declared and kept privately in `[identity]`; no fingerprinting. Its own policy caps the access it takes on, so a pull-only device is a blind relay; when its host also runs an iroh relay, it is a relay device, giving its identity a relay URL too ([p2panda-sync.md](p2panda-sync.md#nodes-and-network)). A paper key is an offline device.
+- **Identity**: a person, logically. Its list records the device keys added to it, each listed by a device already listed, from the first, whose key its id is the hash of (Keybase's model): `[list]`, in the identity's own channel, publishes it, signed and readable by anyone who knows the identity, and the identity's id is its list's. `[identity]`, beside it, keeps what stays private: each device's name and tags, and invitations to new devices. The identity's own channel is shared by its own devices only, and points to its personal channel.
+- **Device**: a physical machine acting for one identity, as its list names it. It generates its own keys, which never leave it; it signs, and authorizes subkeys. One machine holding several identities has separate device keys for each, so they cannot be linked. Its metadata (name, tags) is self-declared and kept privately in `[identity]`; no fingerprinting. Its own policy caps the access it takes on, so a pull-only device is a blind relay; when its host also runs an iroh relay, it is a relay device, giving its identity a relay URL too ([p2panda-sync.md](p2panda-sync.md#nodes-and-network)). A paper key is an offline device.
 - **Personal channel**: where everything else of the person's nests, created with the identity, like `/home` beside `/`. It holds refs to the channels the identity creates or joins, and personal data. Others, such as a caretaker or someone holding power of attorney, may join it without being conflated with the identity.
 - **Channel**: a group of services, each named by a pet name such as `[chat]`, and the people given access to them. A call on a channel's handle resolves `[name]` through the channel, as candle-connect maps a name to a host. Channels nest through refs. A channel is not a tenant: a tenant holds many channels.
 - **Service**: a module of tables and calls keyed by service key (`POST [chat]/messages`), shipped as a package with its `service.toml`. Its version is the hash of its package. Each service a channel names is one instance of a package, with its own SQLite file, its store; its ops sit in the channel's one log; many instances may run the same package. A service belongs to one channel.
@@ -27,16 +27,17 @@ CarbonDB lets a service written in the shape of an ordinary backend service (nam
 - **Origin op**: a channel's first op, `POST [channel]/origin`, carrying what the channel is: its kind, name and manage list. An identity's `POST [identity]/origin` names its first device.
 - **Ref**: a pointer from a channel to another, written with `POST [channel]/ref`, or by creating or joining a channel. It grants nothing; access does. A channel has many refs, and a device finds channels by walking them from its identity's own channel, through its personal channel.
 - **Manage**: CarbonDB's own permission, per channel, listed on the origin op. CarbonDB maps it onto p2panda's Manage, which p2panda grants only to individual devices. With an empty list, no one may change the channel, and it dissolves when all its members leave.
-- **[@carbon]**: the local service for this device's own CarbonDB, answering on `carbon` and on every channel's handle. It does what must happen once, on one device, with its keys or settings: founding and listing identities, creating channels and services, which only the core does, enrolling devices, and the status and sync of this device's copy of a channel or service.
+- **[@carbon]**: the local service for this device's own CarbonDB, answering on `carbon` and on every channel's handle. It does what must happen once, on one device, with its keys or settings: founding and listing identities, creating channels and services, which only the core does, a new device asking to join an identity, and the status of this device's copy of a channel or service.
 - **[channel]**: the core service running in every channel's own space, holding its origin, its services, refs, members, invitations and manage list, and the seal.
-- **[identity]**: CarbonDB's own service for an identity's origin and its devices, with their names and tags, running only in an identity's own channel. An app may name its own service `[identity]`, such as one holding roles, in another channel, since names resolve per channel; it registers the package under another name.
+- **[identity]**: CarbonDB's own service for an identity's origin, the names and tags it gives its devices, and its invitations to new ones, running only in an identity's own channel. An app may name its own service `[identity]`, such as one holding roles, in another channel, since names resolve per channel; it registers the package under another name.
+- **[list]**: CarbonDB's own service for facts a channel publishes to anyone who knows where to look: in an identity's own channel, the devices that act for it.
 
 ## Responsibilities
 
 ### CarbonDB core (Rust, loaded into Node through napi-rs)
 
-- **Networking and membership, from p2panda:** the node, each service's space and its members.
-- **Identity:** the device constellation (enroll a device by QR code, revoke one, recover with a paper key) and the blind relay, per the README.
+- **Networking and membership, from p2panda:** the node, each channel's space and its members, and each identity's list.
+- **Identity:** the device constellation (add a device by QR code, revoke one, recover with a paper key) and the blind relay, per the README.
 - **The op envelope:** device (signs and syncs), author (the person, for access control and audit), hybrid logical clock time, the version (the hash of the package that handles it), and the call itself as a body the core does not interpret beyond its service key.
 - **The shared order:** a service's ops sorted by (time, device, op hash); duplicates dropped.
 - **SQLite:** one database per service, holding its tables beside its op log and results, and the calls a handler uses to read and write it.
@@ -101,22 +102,20 @@ The schemas, routes, validation, roles and merge strategy of app services, beyon
 
 ## Stories
 
-What a person can do on a single device is built, and explained in [docs/](../docs/): the calls in [services.md](../docs/services.md), channels and identities in [channels.md](../docs/channels.md), how a service starts and settles its calls in [lifecycle.md](../docs/lifecycle.md), and replication on one device in [replication.md](../docs/replication.md). These stories need peers, and wait for [syncing over p2panda](p2panda-sync.md):
+What a person can do on a single device is built, and explained in [docs/](../docs/): the calls in [services.md](../docs/services.md), channels and identities in [channels.md](../docs/channels.md), how a service starts and settles its calls in [lifecycle.md](../docs/lifecycle.md), and replication on one device in [replication.md](../docs/replication.md). Adding a device to an identity and a member to a channel are built over p2panda, and explained in [sync.md](../docs/sync.md#joining). This story needs more of [syncing over p2panda](p2panda-sync.md):
 
-2. [A person can add another device to their identity](02-add-device.md)
-7. [A person can add members to a shared channel](07-add-members.md)
 8. [A person can call a service in a shared channel](08-call-shared-channel.md)
 
 ### Backlog
 
 - [A call a crash interrupts leaves a consistent result](backlog/crash-recovery.md)
 - [A device can see and bound how long a callsync read waits for the service it reads](backlog/catch-up-waits.md)
+- [A device keeps syncing after a topic it left receives a message](backlog/gossip-after-unsubscribe.md)
 - [A caller can wait for more than one device to hold its op](backlog/quorum.md)
 - [A company can allow or prevent adding a member to its team](backlog/parent-rules-on-child-members.md)
 - [A manager can move a channel to a different parent](backlog/reassign-space-parent.md)
 - [A manager can move a service to a new version of its package](backlog/upgrade-package-version.md)
 - [A manager can remove a member, and a member can leave or delete a channel](backlog/remove-member.md)
-- [A member's new device joins their channels](backlog/member-devices.md)
 - [A person can host services on heavy devices and reach them from light ones](backlog/heavy-and-light-devices.md)
 - [A person can revoke a lost device](backlog/revoke-device.md)
 - [A person gets a paper key when they create an identity](backlog/paper-key.md)
@@ -235,7 +234,7 @@ CREATE TABLE message (
 
 ### An app's main()
 
-The app code is the same single-node or replicated; only the TOML file differs. `[sync] mode = "none"` runs single-node, with no p2panda and no network, and calls that need peers, such as `POST [channel]/members`, reject with `503 UNREACHABLE`.
+The app code is the same single-node or replicated; only the TOML file differs. `[sync] mode = "none"` runs single-node, with no p2panda and no network, and calls that need peers, such as `POST [channel]/invite`, reject with `501 SINGLE_NODE`.
 
 ```js
 import {configure} from 'carbondb'
@@ -254,8 +253,8 @@ await personal.call('POST [@carbon]/channel', {name: 'Room'})
 const room = personal.ref('channel:room')
 await room.call('POST [@carbon]/services', {name: 'chat'})
 
-// Any medium can carry the code; Sally joins with it on her device.
-const {code} = await room.call('POST [channel]/members', {contact: sallyContact, access: 'write'})
+// Any medium can carry the code; Sally accepts it on her device, from her personal channel.
+const {code} = await room.call('POST [channel]/invite', {contact: 'sally', access: 'write'})
 
 // A call becomes an op: applied here first, then replicated to every member.
 await room.call('POST [chat]/messages', {text: 'hello'})

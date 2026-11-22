@@ -24,10 +24,12 @@
 //!
 //! `KNOWN` is the effects this device carries out, by name, and who may ask
 //! for each: `call` and `fetch` any service; `create` (a channel or a
-//! service's store), `sign` (what a service records only on `[@carbon]`'s
-//! word) and `enroll` (a device into an identity) only `[@carbon]`, whose ops
-//! replay on every replica like any other, these effects with them. Any other
-//! effect has no handler here, and fails as unreachable.
+//! service's store) and `sign` (what a service records only on `[@carbon]`'s
+//! word) only `[@carbon]`, whose ops replay on every replica like any other,
+//! these effects with them; and the effects by which devices join identities
+//! and identities channels (`crate::nodes::pairing`), and `[list]` publishes,
+//! only the builtin services and `[@carbon]`, never an app's. Any other effect
+//! has no handler here, and fails as unreachable.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -158,22 +160,42 @@ pub type Handler = fn(Rc<ServiceCall>, Value, Duration, Reply);
 enum Asker {
   Any,
   Carbon,
+  Builtin,
+}
+
+impl Asker {
+  // Whether a service call may ask: `[@carbon]` for its own and the
+  // builtins' effects, a builtin package's service for the builtins'.
+  fn admits(self, call: &ServiceCall) -> bool {
+    let builtin = || call.space().service().is_some_and(|service| crate::services::BUILTINS.iter().any(|(name, _)| *name == service.name));
+    match self {
+      Asker::Any => true,
+      Asker::Carbon => call.call.confined,
+      Asker::Builtin => call.call.confined || builtin(),
+    }
+  }
 }
 
 // The effects this device carries out, by name, with who may ask for each.
-const KNOWN: [(&str, Asker, Handler); 5] = [
+const KNOWN: [(&str, Asker, Handler); 11] = [
   ("call", Asker::Any, crate::calls::dispatch::call_effect),
   ("fetch", Asker::Any, crate::ops::fetch::fetch_effect),
   ("create", Asker::Carbon, crate::services::carbon::create_effect),
   ("sign", Asker::Carbon, crate::services::carbon::sign_effect),
-  ("enroll", Asker::Carbon, crate::nodes::pairing::enroll_effect),
+  ("publish", Asker::Builtin, crate::nodes::pairing::publish_effect),
+  ("invite", Asker::Builtin, crate::nodes::pairing::invite_effect),
+  ("uninvite", Asker::Builtin, crate::nodes::pairing::end_effect),
+  ("welcome", Asker::Builtin, crate::nodes::pairing::welcome_effect),
+  ("request", Asker::Builtin, crate::nodes::pairing::request_effect),
+  ("unrequest", Asker::Builtin, crate::nodes::pairing::end_effect),
+  ("accept", Asker::Builtin, crate::nodes::pairing::accept_effect),
 ];
 
 // Carry out an effect within the time its service gives it, refuse it to a
 // service that may not ask for it, or answer that it cannot be reached from here.
 pub(crate) fn make(call: Rc<ServiceCall>, name: &str, input: Value, reply: Reply) {
   match KNOWN.iter().find(|(known, _, _)| *known == name) {
-    Some((_, Asker::Carbon, _)) if !call.call.confined => reply(Err(forbidden(format!("Only [@carbon] makes the effect {name}")))),
+    Some((_, asker, _)) if !asker.admits(&call) => reply(Err(forbidden(format!("Only {} makes the effect {name}", match asker { Asker::Carbon => "[@carbon]", _ => "a builtin service" })))),
     Some((_, _, handler)) => {
       let timeout = call.space().service().map_or(DEFAULT_TIMEOUT, |service| service.timeouts.of_effect(name));
       handler(call, input, timeout, reply)

@@ -1,5 +1,5 @@
-//! Writes a service accepts only on `[@carbon]`'s word, such as naming a space
-//! the core created or listing a device it enrolled. Such a write carries a
+//! Writes a service accepts only on `[@carbon]`'s word, such as `[channel]`
+//! naming a space the core created. Such a write carries a
 //! signature by its op's device key over what it records: only the core holds
 //! device keys, so only `[@carbon]` can make one, and the service checks it
 //! against the op's device, which every replica does alike. It is an agreement

@@ -4,11 +4,11 @@ Status: backlog
 
 ## Idea
 
-A device that is lost or stolen is revoked from its identity: removed from every service its identity's channels run in p2panda, which rotates each one's secrets, and recorded in `[identity]` so an exported chain shows the revocation.
+A device that is lost or stolen is revoked from its identity: recorded in the identity's list, so everyone who follows the list stops accepting its ops, and removed from the space of every channel its identity belongs to in p2panda, which rotates each one's secrets, by the identity's own devices and by a manager's device in each shared channel, as they add devices now ([docs/sync.md](../../docs/sync.md#which-devices-hold-which-channels)).
 
 ## To decide
 
-- The call, and what it writes in `[identity]` and in the personal channel.
+- The call, and the fact it writes in the identity's list.
 - What happens to the revoked device's ops above the point of revocation, by analogy with a member's removal cutoff.
 - Two devices that revoke each other concurrently are both removed by p2panda, and nothing keeps a last manager. Whether a paper key or a hardware key must authorize device changes (see the [security review](security-review.md)).
 

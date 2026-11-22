@@ -97,7 +97,8 @@ export class SystemHandle {
 
   // A call on the system handle, which runs only `[@carbon]`: `POST
   // [@carbon]/identity` creates an identity, `GET [@carbon]/identities` lists
-  // them, and `POST [@carbon]/devices` shows a code for this device to join one.
+  // them, `POST [@carbon]/request` shows a code for this device to ask to join
+  // one, and `POST [@carbon]/accept` accepts an invitation to join one.
   call(key, input = null) {
     return answered((reply) => this.#native.call(null, null, key, input, reply))
   }

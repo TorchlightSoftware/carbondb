@@ -4,12 +4,19 @@
 //!
 //! Every POST but the origin and leaving needs manage on the channel, and a
 //! sealed channel refuses every such POST after its seal. What changes p2panda
-//! or reaches another device (adding or removing a member, an invitation,
-//! joining, leaving, a change of manage) is an effect. Creating a channel or a
-//! service is the core's, through `[@carbon]`, which then names the new
-//! service here, signed with the op's device key (`signature`), with the
-//! services it calls; one whose calls would close a cycle among the channel's
-//! services is refused (`calls`).
+//! or reaches another device is an effect, which only the builtin services
+//! make. Creating a channel or a service is the core's, through `[@carbon]`,
+//! which then names the new service here, signed with the op's device key
+//! (`signature`), with the services it calls; one whose calls would close a
+//! cycle among the channel's services is refused (`calls`).
+//!
+//! An identity becomes a member one of two ways, both made by a manager: it
+//! invites one (`POST /invite`), whose code the identity accepts on its own
+//! channel (`POST /accept`); or it welcomes one that asked (`POST /request`),
+//! scanning the code it shows (`POST /welcome`). An accepted invitation
+//! becomes a welcome on the device that made it. Either way the channel
+//! records the identity, not its devices: those are its list's to say, and
+//! a manager's device adds them to the channel's space as its list names them.
 
 pub mod calls;
 pub mod names;
@@ -138,10 +145,16 @@ fn managing(context: Context, resource: String) {
       settle(&context, added.map(|reference| json!(reference)))
     }
     ("POST", "/services") => settle(&context, name_service(context.as_ref())),
-    ("POST", "/members") => invite(context),
-    ("POST", "/join") => join(context),
+    ("POST", "/invite") => invite(context),
+    ("POST", "/welcome") => welcome(context),
+    ("POST", "/request") => after(&context, "request", json!({}), |_, requested| Ok(requested)),
+    ("POST", "/accept") => accept(context),
     ("POST", "/manage") => change_manage(context),
     ("DELETE", resource) if resource.starts_with("/invitations/") => cancel(context, resource["/invitations/".len()..].to_string()),
+    ("DELETE", resource) if resource.starts_with("/requests/") => {
+      let request = resource["/requests/".len()..].to_string();
+      after(&context, "unrequest", json!({"request": request}), |_, _| Ok(json!({})))
+    }
     ("DELETE", resource) if resource.starts_with("/members/") => remove(context, resource["/members/".len()..].to_string()),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
@@ -237,29 +250,123 @@ fn services(db: &dyn Db) -> Result<Vec<Named>> {
   rows.iter().map(|row| Ok(Named { name: text(row, "name"), service: text(row, "space"), package: text(row, "package"), version: text(row, "version"), calls: json_column(row, "calls")? })).collect()
 }
 
-// An invitation: p2panda takes an invitation key as a member, and the code
-// carries its secret to the contact.
+// What a member may do, as p2panda grants it to each of their devices.
+const ACCESS: [&str; 4] = ["pull", "read", "write", "manage"];
+
+// An invitation for an identity to join, at an access level, and named by
+// the contact it is meant for; or a welcome to one that asked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inviting {
+  #[serde(default)]
+  contact: String,
+  #[serde(default = "write")]
+  access: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Welcoming {
+  code: String,
+  #[serde(default = "write")]
+  access: String,
+  invitation: Option<String>,
+}
+
+fn write() -> String {
+  "write".to_string()
+}
+
+fn access_level(access: &str) -> Result<()> {
+  match ACCESS.contains(&access) {
+    true => Ok(()),
+    false => Err(bad_request(format!("'{access}' is not an access level: pull, read, write or manage"))),
+  }
+}
+
+// An invitation, which this device answers once: the code the `invite`
+// effect makes, recorded so every member sees it pending.
 fn invite(context: Context) {
-  let input = context.input().clone();
+  let inviting = serde_json::from_value(context.input().clone()).map_err(Into::into).and_then(|inviting: Inviting| access_level(&inviting.access).map(|()| inviting));
+  let inviting = match inviting {
+    Ok(inviting) => inviting,
+    Err(error) => return settle(&context, Err(error)),
+  };
   let by = context.actor().identity.clone().unwrap_or_default();
-  after(&context, "invite", input.clone(), move |context, invited| {
-    context.run(
-      "INSERT INTO invitation (invitation, contact, access, invited_by) VALUES (?, ?, ?, ?)",
-      &[invited["invitation"].clone(), input["contact"].clone(), input["access"].clone(), json!(by)],
-    )?;
+  after(&context, "invite", json!({}), move |context, invited| {
+    let row = [invited["invitation"].clone(), json!(inviting.contact), json!(inviting.access), json!(by), invited["expires"].clone()];
+    context.run("INSERT INTO invitation (invitation, contact, access, invited_by, expires) VALUES (?, ?, ?, ?, ?)", &row)?;
     Ok(invited)
   })
 }
 
 fn invitations(db: &dyn Db) -> Result<Value> {
-  Ok(json!(db.all("SELECT invitation, contact, access, invited_by AS by FROM invitation ORDER BY invitation", &[])?))
+  Ok(json!(db.all("SELECT invitation, contact, access, invited_by AS by, expires FROM invitation ORDER BY invitation", &[])?))
+}
+
+// An invitation not yet accepted, which has not expired by this op's time.
+fn pending(context: &dyn HandlerContext, invitation: &str) -> Result<Value> {
+  let row = context.get("SELECT access, expires FROM invitation WHERE invitation = ?", &[json!(invitation)])?;
+  let now = context.op().map_or(0, |op| op.time);
+  match row["expires"].as_u64() {
+    None => Err(not_found(format!("No invitation {invitation} is pending"))),
+    Some(expires) if expires < now => Err(ServiceError::new(410, "EXPIRED", format!("Invitation {invitation} expired"))),
+    Some(_) => Ok(row),
+  }
 }
 
 fn cancel(context: Context, invitation: String) {
+  if let Err(error) = pending(context.as_ref(), &invitation) {
+    return settle(&context, Err(error));
+  }
   after(&context, "uninvite", json!({"invitation": invitation}), move |context, _| {
     context.run("DELETE FROM invitation WHERE invitation = ?", &[json!(invitation)])?;
     Ok(json!({}))
   })
+}
+
+// Welcome the identity a code shows, at the access it is given or its
+// invitation gave, which is then spent: the `welcome` effect starts
+// answering it with this channel, and it is recorded as a member.
+fn welcome(context: Context) {
+  let planned = serde_json::from_value(context.input().clone()).map_err(Into::into).and_then(|welcoming: Welcoming| {
+    let access = match &welcoming.invitation {
+      Some(invitation) => spend(context.as_ref(), invitation)?,
+      None => welcoming.access,
+    };
+    access_level(&access).map(|()| (welcoming.code, access))
+  });
+  let (code, access) = match planned {
+    Ok(planned) => planned,
+    Err(error) => return settle(&context, Err(error)),
+  };
+  after(&context, "welcome", json!({"code": code}), move |context, welcomed| {
+    context.run("INSERT OR REPLACE INTO member (identity, access) VALUES (?, ?)", &[welcomed["identity"].clone(), json!(access)])?;
+    Ok(json!({"identity": welcomed["identity"], "access": access}))
+  })
+}
+
+// Spend an invitation, answering the access it gives.
+fn spend(context: &dyn HandlerContext, invitation: &str) -> Result<String> {
+  let row = pending(context, invitation)?;
+  context.run("DELETE FROM invitation WHERE invitation = ?", &[json!(invitation)])?;
+  Ok(row["access"].as_str().unwrap_or_default().to_string())
+}
+
+// Accept an invitation's code, from the channel that will point to the one
+// it joins: the `accept` effect answers the device that made it, which
+// welcomes this identity; the ref to the joined channel is written here once
+// its answer arrives.
+fn accept(context: Context) {
+  #[derive(Deserialize)]
+  #[serde(deny_unknown_fields)]
+  struct Accepting {
+    code: String,
+  }
+  match serde_json::from_value::<Accepting>(context.input().clone()) {
+    Ok(Accepting { code }) => after(&context, "accept", json!({"code": code}), |_, accepted| Ok(accepted)),
+    Err(error) => settle(&context, Err(error.into())),
+  }
 }
 
 fn members(db: &dyn Db) -> Result<Value> {
@@ -271,24 +378,6 @@ fn remove(context: Context, identity: String) {
     context.run("DELETE FROM member WHERE identity = ?", &[json!(identity)])?;
     Ok(json!({}))
   })
-}
-
-// Join the channel an invitation's code names, and point to it from this one.
-fn join(context: Context) {
-  after(&context, "join", context.input().clone(), |context, joined| {
-    let reference = NewRef {
-      channel: field(&joined, "channel")?,
-      kind: field(&joined, "kind")?,
-      name: field(&joined, "name")?,
-      slug: None,
-      cascade: vec![],
-    };
-    add_ref(context.as_ref(), reference).map(|reference| json!(reference))
-  })
-}
-
-fn field(value: &Value, name: &str) -> Result<String> {
-  value[name].as_str().map(str::to_string).ok_or_else(|| ServiceError::new(502, "BAD_EFFECT", format!("An effect answered without '{name}'")))
 }
 
 fn leave(context: Context) {

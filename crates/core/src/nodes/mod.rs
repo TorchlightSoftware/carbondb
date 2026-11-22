@@ -4,7 +4,10 @@
 //! unlinkable. The key names it from the moment it is made, before a device
 //! joining an identity knows which. A node runs whenever its identity is listed in the
 //! system database and the device syncs at all. Each channel the identity
-//! holds is one p2panda space its node follows (`spaces`).
+//! holds is one p2panda space its node follows (`spaces`), and each list it
+//! reads a p2panda stream (`lists`): its own identity's, and those of the
+//! identities it meets in its channels. Devices join identities, and
+//! identities channels, by pairing (`pairing`).
 //!
 //! Every node in the process runs on one multi-threaded tokio runtime of its
 //! own (`runtime`), not on the core's thread: that thread runs SQLite,
@@ -12,6 +15,8 @@
 //! sessions. What a node does reaches the core as a task on the core's thread
 //! awaiting it, the way any other thread's work wakes the core.
 
+pub mod codes;
+pub(crate) mod lists;
 mod load;
 mod members;
 pub mod pairing;
@@ -46,12 +51,15 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
   RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().thread_name("carbondb-p2panda").enable_all().build().expect("a tokio runtime for p2panda"))
 }
 
-// Run something on the nodes' runtime, and answer on the core's thread once it has.
-pub(crate) fn on_network<T: Send + 'static>(carbon: &Rc<Carbon>, work: impl Future<Output = Result<T>> + Send + 'static, then: impl FnOnce(Result<T>) + 'static) {
+// Run something on the nodes' runtime, and answer on the core's thread once
+// it has; what stops it before then is handed back.
+pub(crate) fn on_network<T: Send + 'static>(carbon: &Rc<Carbon>, work: impl Future<Output = Result<T>> + Send + 'static, then: impl FnOnce(Result<T>) + 'static) -> tokio::task::AbortHandle {
   let running = runtime().spawn(work);
+  let stopping = running.abort_handle();
   let _ = carbon.spawn(Box::pin(async move {
     then(running.await.unwrap_or_else(|error| Err(internal(format!("A p2panda task failed: {error}")))))
   }));
+  stopping
 }
 
 // How a node that is starting reaches whoever asked for it.
@@ -63,8 +71,10 @@ pub(crate) struct Nodes {
   by_identity: RefCell<HashMap<String, NodeState>>,
   // The p2panda spaces the nodes follow, by channel.
   pub(crate) spaces: spaces::Spaces,
-  // The devices here waiting to join an identity.
-  pairings: pairing::Pairings,
+  // The lists this device reads.
+  pub(crate) lists: lists::Lists,
+  // The pairings under way here.
+  pub(crate) pairings: pairing::Pairings,
   // The channels loaded in the `ref` sync mode, whose refs and services are watched.
   loading: RefCell<std::collections::HashSet<String>>,
 }
@@ -77,16 +87,21 @@ enum NodeState {
 
 impl Carbon {
   // Run a node for each identity on this device, now and as identities are
-  // added, by watching the system database's list of them; in the `ref` sync
-  // mode, load what each identity's own channel reaches (`load`).
+  // added, by watching the system database's list of them, each following its
+  // identity's list; in the `ref` sync mode, load what each identity's own
+  // channel reaches (`load`). The devices here asking to join an identity
+  // ask again.
   pub(crate) fn run_nodes(self: &Rc<Self>) -> Result<()> {
     self.take_arrivals();
+    self.take_list_arrivals();
+    self.resume_asking_devices();
     let carbon = Rc::downgrade(self);
     let deliver = Rc::new(move |listed: Result<Value>| {
       if let (Some(carbon), Ok(listed)) = (carbon.upgrade(), listed) {
         for identity in listed.as_array().into_iter().flatten() {
           let (Some(id), Some(channel)) = (identity["id"].as_str(), identity["channel"].as_str()) else { continue };
           carbon.start_node(id);
+          carbon.follow_list(id, id);
           if carbon.config.sync == SyncMode::Ref {
             carbon.load_identity(id, channel);
           }
@@ -183,6 +198,7 @@ impl Carbon {
     waiting.into_iter().for_each(|ready| ready(started.clone()));
     if started.is_ok() {
       self.rejoin(identity);
+      self.resume_held_pairings(identity);
     }
   }
 

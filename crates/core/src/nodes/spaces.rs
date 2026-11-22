@@ -95,6 +95,9 @@ impl Spaces {
   }
 }
 
+// How a new channel is held here, by its p2panda space's id, before the space is followed.
+pub(crate) type Hold = Box<dyn FnOnce(&str) -> Result<()>>;
+
 impl Carbon {
   // Take what arrives on every followed space on the core's thread, as long as this CarbonDB is open.
   pub(crate) fn take_arrivals(self: &Rc<Self>) {
@@ -114,8 +117,9 @@ impl Carbon {
   }
 
   // Create the p2panda space of a new channel, by the node of the identity
-  // creating it, and follow it: its p2panda id is the channel's id.
-  pub(crate) fn create_p2panda_space(self: &Rc<Self>, identity: &str, created: Box<dyn FnOnce(Result<String>)>) {
+  // creating it, hold the channel here by the space's id, which is the
+  // channel's, and follow the space once it is held.
+  pub(crate) fn create_p2panda_space(self: &Rc<Self>, identity: &str, hold: Hold, created: Box<dyn FnOnce(Result<String>)>) {
     let (carbon, identity) = (Rc::clone(self), identity.to_string());
     self.with_node(&identity.clone(), Box::new(move |node| {
       let node = match node {
@@ -124,11 +128,13 @@ impl Carbon {
       };
       let device = node.id().to_hex();
       on_network(&carbon.clone(), async move { node.create_space::<LogRow>().await.map_err(|error| internal(format!("Cannot create a p2panda space: {error}"))) }, move |made| {
-        created(made.map(|(space, subscription)| {
+        let held = made.and_then(|(space, subscription)| {
           let id = space.id().to_hex();
+          hold(&id)?;
           carbon.follow(&id, &identity, &device, space, subscription);
-          id
-        }))
+          Ok(id)
+        });
+        created(held)
       });
     }));
   }
@@ -180,7 +186,7 @@ impl Carbon {
     self.nodes.spaces.followed.borrow_mut().insert(space.to_string(), followed);
     super::runtime().spawn(forward(space.to_string(), subscription, self.nodes.spaces.arrivals.clone(), acking));
     self.publish(space);
-    self.add_listed_devices(space);
+    self.admit_members(space);
   }
 
   // Stop following a space's p2panda space, as when the `[@carbon]` op that
@@ -198,6 +204,13 @@ impl Carbon {
   // Follow again the p2panda spaces of the channels an identity holds here, once its node has started.
   pub(crate) fn rejoin(self: &Rc<Self>, identity: &str) {
     held_in(&self.directory_of(Some(identity))).iter().for_each(|channel| self.join_p2panda_space(channel, identity));
+  }
+
+  // Run again the pairings the channels an identity holds here keep, once its node has started.
+  pub(crate) fn resume_held_pairings(self: &Rc<Self>, identity: &str) {
+    for channel in held_in(&self.directory_of(Some(identity))).iter().filter_map(|channel| self.channel(channel).ok()) {
+      self.resume_pairings(&channel, identity);
+    }
   }
 }
 

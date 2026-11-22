@@ -4,7 +4,7 @@ Status: draft — working notes for the agenda topic "p2panda takes seconds to m
 
 ## In one paragraph
 
-Two devices exchange a channel's ops only over a sync session for that channel's p2panda space, and p2panda opens that session only after its own discovery has told both devices that the other holds the same space. Knowing where a device is (its address, its relay) is not enough: the devices in the milestone test know each other's addresses from enrollment and talk over discovery within milliseconds, yet a channel's ops wait until a discovery exchange happens to compare that channel. Discovery runs on a timer that backs off to 30 seconds, so a channel a device has just joined can wait anywhere from milliseconds to over a minute for its first session. CarbonDB knows which devices hold each channel, but p2panda 0.8.1 offers no public way to tell it so.
+Two devices exchange a channel's ops only over a sync session for that channel's p2panda space, and p2panda opens that session only after its own discovery has told both devices that the other holds the same space. Knowing where a device is (its address, its relay) is not enough: the devices in the milestone test know each other's addresses from pairing and talk over discovery within milliseconds, yet a channel's ops wait until a discovery exchange happens to compare that channel. Discovery runs on a timer that backs off to 30 seconds, so a channel a device has just joined can wait anywhere from milliseconds to over a minute for its first session. CarbonDB knows which devices hold each channel, but p2panda 0.8.1 offers no public way to tell it so.
 
 ## p2panda's pieces and their lifecycle
 
@@ -25,11 +25,12 @@ Two devices exchange a channel's ops only over a sync session for that channel's
 | An identity on this device | One node, signing with the identity's device key | `crates/core/src/nodes/mod.rs:1` | Nodes cannot be shut down (agenda: "A stopped node is shut down") |
 | A channel | One space; its id is the channel id | `crates/core/src/nodes/spaces.rs:117`, `:161` | — |
 | The channel log's rows | Messages published to the space, acked once logged | `crates/core/src/nodes/publish.rs`, `spaces.rs` | — |
-| The devices that hold a channel | The space's members | `crates/core/src/nodes/members.rs` | Members are keys; the address book's topic list is filled only by discovery, so membership never seeds the overlay |
-| Enrolling a device | A pairing ephemeral stream; the existing device adds the new device's address as a bootstrap, then adds it to every space | `crates/core/src/nodes/pairing.rs:334` | Gives the address, not which spaces the device holds |
+| The devices that hold a channel | The space's members, which a manager's device adds as each member identity's list names them | `crates/core/src/nodes/members.rs` | Members are keys; the address book's topic list is filled only by discovery, so membership never seeds the overlay |
+| An identity's list | A stream on a topic the list's id names, signed, not encrypted, read from its start | `crates/core/src/nodes/lists.rs` | Its first sync waits on discovery like a space's |
+| Joining an identity or a channel | A pairing ephemeral stream; the side using a code adds the address of the device that made it as a bootstrap | `crates/core/src/nodes/pairing.rs` | Gives the address, not which spaces the device holds |
 | A device starting to hold a channel | `space(id)`, then wait to be joined | `crates/core/src/nodes/spaces.rs:161` | Its first session waits on a discovery exchange |
 | Relays, bootstraps, mDNS | Node builder options; CarbonDB sets its own network id | `crates/core/src/nodes/mod.rs:196`–`206` | Back-off is fixed; only walker count and restart probability are configurable |
-| Peers in a shared channel outside the identity | Space members | — | They have no list of the identity's devices (agenda: "Peers learn an identity's devices from a published read-only identity channel") |
+| Peers in a shared channel outside the identity | Space members, each an author its identity's list names | `crates/core/src/nodes/receive.rs` | — |
 
 ## What the logged run showed
 
@@ -46,15 +47,15 @@ The bootstrap node in the test bootstraps nothing: it runs with p2panda's defaul
 
 ## Where the time goes: one passing run
 
-Alice's phone founds alice. Her laptop is a new device: before enrolling it holds no identity and no channel. Each op is prefixed with the handle it is called on: `system` is the device's own local channel, `identity:alice` alice's identity channel, `personal:alice` her personal channel. The red bands are the waits; nothing else takes measurable time. Times are from the logged relay-only run, in seconds after founding.
+Alice's phone founds alice. Her laptop is a new device: before it is welcomed it holds no identity and no channel. The run predates the identity's list and the request and welcome calls' names; the waits are the same. Each op is prefixed with the handle it is called on: `system` is the device's own local channel, `identity:alice` alice's identity channel, `personal:alice` her personal channel. The red bands are the waits; nothing else takes measurable time. Times are from the logged relay-only run, in seconds after founding.
 
 ```mermaid
 sequenceDiagram
   participant Phone as Alice's phone
   participant Laptop as Alice's new laptop
   Note over Phone: 0.00s system: POST [@carbon]/identity
-  Note over Laptop: 0.17s system: POST [@carbon]/devices
-  Note over Phone: 0.27s identity:alice: POST [@carbon]/enroll
+  Note over Laptop: 0.17s system: POST [@carbon]/request
+  Note over Phone: 0.27s identity:alice: POST [identity]/welcome
   rect rgba(255, 80, 80, 0.2)
     Note over Phone,Laptop: WAIT 1 5.9s: discovery must show both hold the pairing topic
   end
@@ -78,7 +79,7 @@ Each wait is the same wait: a channel's ops flow between two nodes only once a d
 
 ## Telling a node who holds a space
 
-No new message between the devices is needed: by the time the laptop starts holding personal:alice it has already received everything it needs, in identity:alice's ops. [identity] lists alice's devices by device key, and a device key is its node id (`p2panda-0.8.1/src/node.rs:736`); identity:alice points to personal:alice, and every device of alice holds alice's channels. What is missing is local: the laptop's CarbonDB cannot hand that to its own node's address book. So the information piggybacks on messages already sent; the gap is one call, from CarbonDB to its own p2panda node.
+No new message between the devices is needed: by the time the laptop starts holding personal:alice it has already received everything it needs, in identity:alice's ops. alice's list names her devices by device key, and a device key is its node id (`p2panda-0.8.1/src/node.rs:736`); identity:alice points to personal:alice, and every device of alice holds alice's channels. What is missing is local: the laptop's CarbonDB cannot hand that to its own node's address book. So the information piggybacks on messages already sent; the gap is one call, from CarbonDB to its own p2panda node.
 
 A new message would add nothing: on a channel both nodes already share (as identity:alice) it would arrive, but would carry what that channel's ops already carry; on a CarbonDB topic of its own it would wait on the same discovery, since every p2panda topic, ephemeral or logged, reaches another node only through gossip seeded by discovery.
 
@@ -88,6 +89,6 @@ A new message would add nothing: on a channel both nodes already share (as ident
 
 ## The missing call
 
-An address-book entry is a node id plus its addresses: what a bootstrap server would hold. p2panda already lets CarbonDB add one (`insert_bootstrap`), and enrolling does. What is missing is the second half: that this node holds this space. Discovery writes it today; p2panda-net has a call that writes it directly (`AddressBook::add_topic`), but p2panda 0.8.1 keeps the address book private to its node, so it cannot be called or tested from CarbonDB.
+An address-book entry is a node id plus its addresses: what a bootstrap server would hold. p2panda already lets CarbonDB add one (`insert_bootstrap`), and pairing does. What is missing is the second half: that this node holds this space. Discovery writes it today; p2panda-net has a call that writes it directly (`AddressBook::add_topic`), but p2panda 0.8.1 keeps the address book private to its node, so it cannot be called or tested from CarbonDB.
 
 What writing it would do is read from the code and matches the log: each space's gossip has a healer watching the address book for nodes that hold its topic, and joins them when the set changes (`p2panda-net-0.8.1/src/gossip/actors/healer.rs`); in the run above every "holds" entry was followed by a gossip join within milliseconds. With such a call, the laptop, on starting to hold personal:alice, would record the phone as holding it, since [identity] in identity:alice lists her devices, and join the phone's gossip on that channel at once; the phone, already holding it and knowing the laptop as a member, accepts. One wrinkle: the address book keys topics by a gossip topic p2panda derives from the space id, so the natural upstream call is on the space ("sync with these nodes"), not on the address book.
