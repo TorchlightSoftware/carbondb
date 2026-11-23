@@ -63,6 +63,7 @@ use crate::ops::op::actor;
 use crate::ops::oplog::LogRow;
 use crate::ops::results::Outcome;
 use crate::sql::authorizer::Read;
+use crate::ops::cutoffs;
 use crate::ops::rewind::{self, Recorded, Sets};
 use crate::calls::service_call::{CallRecord, Conn, ServiceCall, Settle};
 use crate::services::quota::Account;
@@ -170,7 +171,12 @@ impl Carbon {
   // that cannot point to it stops, and takes it up when resumed.
   pub(crate) fn log(self: &Rc<Self>, space: &Rc<ServiceStore>, row: LogRow) {
     match point(space, &row) {
-      Ok(()) => self.drain(space),
+      Ok(()) => {
+        if row.effects.as_deref().is_some_and(cutoffs::carried) {
+          self.cutoffs_changed(&space.channel);
+        }
+        self.drain(space)
+      }
       Err(error) => self.stop(space, error),
     }
   }
@@ -232,14 +238,14 @@ impl Carbon {
 
   // Apply one op, with the version of its service it was made for: a first
   // run, or a replay of the effects its row carries. An op its caller gave
-  // up on is refused with what the caller got, and one whose cause failed
-  // with that.
+  // up on is refused with what the caller got, one whose cause failed with
+  // that, and one a cutoff cuts off with why (`crate::ops::cutoffs`).
   fn apply(self: &Rc<Self>, space: &Rc<ServiceStore>, row: LogRow) {
     if let Some(expired) = space.expired(&row.op.hash) {
       return self.refuse(space, &row.op, expired);
     }
-    match cause_failed_for(space, &row) {
-      Ok(Some(failed)) => return self.refuse(space, &row.op, failed),
+    match refused_before_run(space, &row) {
+      Ok(Some(refused)) => return self.refuse(space, &row.op, refused),
       Ok(None) => {}
       Err(failure) => return self.stop(space, failure),
     }
@@ -326,11 +332,15 @@ impl Carbon {
     }
   }
 
-  // What became of an op changed: the ops its calls made follow it, each
-  // taken up again in its store (`reconsider`). Calls apply while their
-  // cause is still running, as though it applied, so an op settling applied
-  // for the first time changes nothing for them.
+  // What became of an op changed: a cutoff or a welcome it carries counts or
+  // stops counting (`crate::calls::cutoffs`), and the ops its calls made
+  // follow it, each taken up again in its store (`reconsider`). Calls apply
+  // while their cause is still running, as though it applied, so an op
+  // settling applied for the first time changes nothing for them.
   fn outcome_changed(self: &Rc<Self>, space: &ServiceStore, hash: &str, before: Option<bool>, applied: bool) {
+    if before != Some(applied) {
+      self.when_cutoff_settled(space, hash);
+    }
     if before.unwrap_or(true) == applied {
       return;
     }
@@ -348,8 +358,9 @@ impl Carbon {
 
   // Take up an op again whose cause's outcome changed: when it has run here,
   // undo it and every later op that touched this store's tables, newest
-  // first, forgetting their results and outcomes, so they are pending again
-  // and re-run in order; at its turn it is refused if its cause has failed.
+  // first, forgetting their results, so they are pending again and re-run in
+  // order, each keeping its last outcome until its run settles; at its turn
+  // it is refused if its cause has failed.
   fn reconsider_now(self: &Rc<Self>, space: &ServiceStore, hash: &str) -> Result<()> {
     let Some(pointer) = pointers::get(space.store(), hash)? else { return Ok(()) };
     let run = rewind::from(space.store(), &pointer)?;
@@ -363,7 +374,6 @@ impl Carbon {
       undone.iter().try_for_each(|op| store.undo(&op.changeset))?;
       results::forget(store, &hashes)
     })?;
-    oplog::forget_outcomes(space.channel.log(), &hashes)?;
     self.committed(&space.id, &tables(&changeset)?);
     self.reread(space, &changed)
   }
@@ -386,8 +396,10 @@ impl Carbon {
   // Roll back a late op's run, then undo the later ops that touched the
   // space's tables, and forget their results, in one transaction: they are
   // pending again, so the late op applies next at its place, and they re-run
-  // after it. Effects its first run made are kept on its row, so its run at
-  // its place replays them rather than making them again.
+  // after it. Their outcomes are forgotten too, since they will see what the
+  // late op changed, and so the channel's cutoffs are read again: a removal
+  // that is undecided counts. Effects its first run made are kept on its row,
+  // so its run at its place replays them rather than making them again.
   fn rewind(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, made: Option<Vec<Made>>, later: &[Recorded]) {
     if let Err(failure) = space.store().end_write(false) {
       return self.stop(space, failure);
@@ -399,7 +411,8 @@ impl Carbon {
       Ok(changed) => changed,
       Err(failure) => return self.stop(space, failure),
     };
-    let undo = made.iter().try_for_each(|made| oplog::record_effects(space.channel.log(), &op.hash, made)).and_then(|_| oplog::forget_outcomes(space.channel.log(), &hashes)).and_then(|_| {
+    let log = space.channel.log();
+    let undo = made.iter().try_for_each(|made| oplog::record_effects(log, &op.hash, made)).and_then(|_| oplog::forget_outcomes(log, &hashes)).map(|_| space.channel.cutoffs_changed()).and_then(|_| {
       space.store().write(|store| {
         undone.iter().try_for_each(|op| store.undo(&op.changeset))?;
         results::forget(store, &hashes)
@@ -645,6 +658,19 @@ fn changed_by(store: &Store, undone: &[&Recorded]) -> Result<Vec<(Pointer, Vec<R
 fn next_row(space: &ServiceStore) -> Result<Option<LogRow>> {
   let Some(hash) = pointers::next_pending(space.store())? else { return Ok(None) };
   oplog::row(space.channel.log(), &hash)?.map(Some).ok_or_else(|| crate::error::internal(format!("{} points to op {hash}, which its channel's log lacks", space.called())))
+}
+
+// Why an op is refused before it runs, if it is: its cause failed here, or a cutoff of its channel cuts it off.
+fn refused_before_run(space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
+  match cause_failed_for(space, row)? {
+    Some(failed) => Ok(Some(failed)),
+    None => cut_off_for(space, row),
+  }
+}
+
+// Why an op is refused before it runs because a cutoff of its channel cuts it off, if one does.
+fn cut_off_for(space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
+  Ok(space.channel.cutoffs()?.refuses(row))
 }
 
 // Why an op is refused before it runs because its cause failed here, if it did.

@@ -68,7 +68,7 @@ Everything CarbonDB reads in a service's SQL lives in `crates/core/src/sql/`. A 
 When the check fails, the late op's run rolls back and the service rewinds:
 
 1. **Choose what to undo.** Every later op that read or wrote any of the service's tables. An op that touched nothing neither depended on the late op nor changed what it sees, so it stays. The rewind itself stays within the service; another service is reached only through causes and readers: when an op's outcome changes, the ops its calls made follow it ([causes](#causes)), and when an op is undone, the ops of other services that read a row it wrote run again ([consistent reads](#consistent-reads)).
-2. **Undo them.** In one transaction, the chosen ops' changesets are inverted and applied, newest first, and their results are forgotten. They are pending again. Effects the late op's in-place run made are kept on its row, so its run at its place replays them.
+2. **Undo them.** In one transaction, the chosen ops' changesets are inverted and applied, newest first, and their results are forgotten. They are pending again. So are their outcomes in the channel's log, since they will now see what the late op changed: until each settles again, nothing reads what became of it before. Effects the late op's in-place run made are kept on its row, so its run at its place replays them.
 3. **Apply in order.** The late op is now the first pending op, so it applies at its place, then the undone ops re-run after it, in order. Each is checked in place like any late op, against the ops still applied after it.
 
 An undone op that re-runs may now succeed where it was refused, or be refused where it applied: its result is replaced. Whoever made the call was answered when it first applied; a later change of outcome is reported through [rejected after merge](../stories/backlog/rejected-after-merge.md), not built yet.
@@ -82,7 +82,7 @@ Every replica re-runs every op's handler, but what the handler does outside its 
 - **Replayed after.** Every later run, on another device or after a rewind here, gets the recorded outputs in order instead of making the effects again, even when the handler now asks for something else. A run asking for more effects than the first run made gets an unreachable failure, the same on every replica.
 - **Made again when declared.** A service may declare an effect `replicate = "always"` in its `service.toml`; it is made on every run on every replica and never recorded.
 - **Requests to the outside world.** Every HTTP request a service sends is the `fetch` effect, its whole response recorded (see [wasm-services.md](wasm-services.md#http-through-the-core)).
-- **Who may ask.** Any service may make `call` and `fetch`. Only `[@carbon]` may make `create` (a channel, or a service's store) and `sign` (what a service records only on its word). Only the builtin services, `[channel]`, `[identity]` and `[list]`, may make the effects by which devices join identities and identities channels, and by which a list publishes ([sync.md](sync.md#joining)). An effect this device has no handler for, such as removing a member, fails as unreachable.
+- **Who may ask.** Any service may make `call` and `fetch`. Only `[@carbon]` may make `create` (a channel, or a service's store) and `sign` (what a service records only on its word). Only the builtin services, `[channel]`, `[identity]` and `[list]`, may make the effects by which devices join identities and identities channels, and by which a list publishes ([sync.md](sync.md#joining)). An effect this device has no handler for, such as changing the manage list, fails as unreachable.
 
 `[@carbon]` runs in every channel, its ops in the channel's log like any service's, so they replay on every replica with their effects recorded: a replica never creates anything again, and a welcome or an invitation replayed on another device pairs with no one. The system is a local channel whose log never replicates.
 
@@ -91,7 +91,7 @@ Every replica re-runs every op's handler, but what the handler does outside its 
 A write one service makes to another in its channel through `callsync` is logged as an op bound to the caller's op, its cause, and follows it on every replica:
 
 - **Optimistic.** A call applies while its cause is still running, as though the cause will apply; the cause's handler needs its answer.
-- **Undone with its cause.** When what became of an op changes, from applied to refused or back, each op its calls made is taken up again in its service: undone, with every later op there that touched a table, and run again at its place, where it is refused while its cause has failed. So when a late op makes the cause refused at its place, as a late revocation does, every replica undoes its calls the same way.
+- **Undone with its cause.** When what became of an op changes, from applied to refused or back, each op its calls made is taken up again in its service: undone, with every later op there that touched a table, and run again at its place, where it is refused while its cause has failed. So when a late op makes the cause refused at its place, as a late revocation does, every replica undoes its calls the same way. An op taken up again, and those undone with it, keep their outcomes until they settle again: nothing before them changed.
 - **The caller judges.** A call that fails fails its cause only if the caller's handler fails on it; a caller may tolerate a failed call, such as a chat message that could not be sent.
 - **Published only after.** An op is published only once it applied here and so did every cause above it, so a failed cause's calls never leave the device.
 - **Within a channel.** A call into another channel carries no cause: across channels only delivery is guaranteed.
@@ -106,6 +106,14 @@ A read one service makes of another in its channel through `callsync`, inside an
 - **Read again when it changes.** The rows a read read are kept in the channel's log file, in a table of their own beside the op log (`carbon_read`), with the store read and the reader's op, place and store. Each is written as the read ends, whatever the store read is doing, so a crash never loses one; a reader later refused or undone leaves its record behind, costing a re-run at most. When an op placed before the reader is applied there, or undone, and changes one of those rows, the reader is taken up again in its own store, as a call is when its cause changes, and reads again as of its place.
 - **Nested.** A `callsync` read made inside a `callsync` read is as of the first reader's place, and kept as read by its op.
 - **The past stays readable as long as the changesets do.** Rewinds keep every op's changeset; nothing prunes them yet.
+
+## Cutoffs
+
+Removing a member, leaving and revoking a device cut devices off ([channels.md](channels.md#removing-a-member-leaving-and-revoking-a-device)). Every replica refuses the same ops for it, whatever order they arrive in (`crate::ops::cutoffs`):
+
+- **Read from the log.** A cutoff is the output of the `cutoff` effect on its op's row in the channel's log, which every replica holds alike: the identity, whether it was removed or one device revoked, and the highest seq the device making it held from each device, its position in that device's p2panda log. A table in `[channel]` would not do: a rewind of an earlier `[channel]` op would undo it with that op, and the ops it refused would have nothing left to refuse them. Each op in the log keeps its seq, which a received op's p2panda header gives and an own op's echo from p2panda records.
+- **The rule.** Before an op applies, it is refused with `403 CUT_OFF` when a cutoff in the log that is not refused here cuts its device off past the op's seq, and no welcome of its identity sits between the cutoff and the op. A removal not yet decided counts; one refused on its merits does not; a revocation no welcome ends.
+- **Settled again as cutoffs change.** When an op carrying a cutoff or a welcome is logged, or what became of one changes, the ops of the identities it names that settled otherwise than the cutoffs now say, applied though cut off or refused as cut off though no longer, are taken up again in their stores, undone where they applied, and settle again in order, as a call does when its cause changes ([causes](#causes)).
 
 ## What stays on each device
 
@@ -132,6 +140,6 @@ A watch re-runs its GET after every commit that wrote a table it read. Undoing o
 ## Not built yet
 
 - The `append` tag, with which a late insert-only op would apply in place even when a later op read its whole table; today an insert rewinds the later ops that read its whole table, such as a search by another column.
-- Effects that need peers not built yet: removing a member, leaving, changing the manage list, revoking a device, starting and stopping sync.
+- Effects that need peers not built yet: changing the manage list, starting and stopping sync.
 - Effects mediated by the WASM boundary for JS services; today a JS handler reaches effects through `effect` and `call`, and nothing stops it doing more.
 - Pruning old changesets, and a window bounding how far back a rewind reaches (see [old ops](../stories/backlog/old-ops.md)).

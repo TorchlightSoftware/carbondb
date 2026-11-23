@@ -10,8 +10,8 @@
 //!
 //! A list whose authors change offers the messages held for an unlisted
 //! device again (`receive`), has the channels this device manages add the
-//! devices it now names (`members`), and answers whoever waits for a device
-//! to be listed.
+//! devices it now names and drop those it revoked (`members`), and answers
+//! whoever waits for a device to be listed.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use carbondb_svc_list::facts::{self, Entry, Signed};
+use carbondb_svc_list::facts::{self, Author, Entry, Signed};
 use p2panda::streams::{StreamEvent, StreamFrom, StreamPublisher, StreamSubscription};
 use p2panda::{Hash, Topic};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -83,8 +83,8 @@ impl Carbon {
     }));
   }
 
-  // A list's authors as this device has read them, each with its key bundle.
-  pub(crate) fn authors(&self, list: &str) -> BTreeMap<String, Option<String>> {
+  // A list's authors as this device has read them, each with its key bundle and whether it was revoked.
+  pub(crate) fn authors(&self, list: &str) -> BTreeMap<String, Author> {
     self.nodes.lists.arrived.borrow().get(list).map_or_else(BTreeMap::new, |arrived| facts::authors(list, arrived))
   }
 
@@ -216,7 +216,7 @@ impl Carbon {
       then.into_iter().for_each(|then| then(true));
     }
     self.offer_all_held();
-    self.nodes.spaces.followed_ids().iter().for_each(|space| self.admit_members(space));
+    self.nodes.spaces.followed_ids().iter().for_each(|space| self.converge_members(space));
   }
 }
 

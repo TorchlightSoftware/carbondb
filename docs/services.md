@@ -64,9 +64,10 @@ In an identity's own channel it names the devices that act for the identity, eac
 | Call | Input | Output |
 |---|---|---|
 | `POST [list]/origin` | `device`, `bundle` | `{id, device}`: written once, by the device it names |
-| `POST [list]/authors` | `device`, `bundle` | `{device}`: an author, listed by an author already listed |
+| `POST [list]/authors` | `device`, `bundle` | `{device}`: an author, listed by an author already listed and not revoked |
+| `POST [list]/revoke` | `device` | `{device, revoked: true}`: the device no longer acts for the list, as revoked by an author listed and not revoked; it is never listed again, so a device re-added comes back under a new key |
 | `GET [list]/origin` | | `{id, device}` |
-| `GET [list]/authors` | | `[{device, bundle}]`, in the order they were listed |
+| `GET [list]/authors` | | `[{device, bundle, revoked_by}]`, in the order they were listed, each with the device that revoked it, if one did |
 
 ## [identity]
 
@@ -81,10 +82,11 @@ A replicated service shared between all the devices that belong to an identity: 
 | `POST [identity]/welcome` | `code`, `name`, `tags` | `{pubkey, name, tags}`: welcomes the device a request code shows, noted with its name and tags and listed in the identity's list, and answers it with the identity. An accepted invitation becomes a welcome on the device that made it, with its `invitation` in place of the name and tags |
 | `PUT [identity]/devices/:pubkey` | `name`, `tags` | `{pubkey, name, tags}` |
 | `GET [identity]/devices` | | `[{pubkey, name, tags}]` |
+| `DELETE [identity]/devices/:pubkey` | | `{pubkey, revoked: true}`: revokes a device lost or stolen: forgets its name and tags, revokes it in the identity's list, and cuts it off in every channel the identity holds on this device, by `POST [channel]/revoke` in each ([channels.md](channels.md#removing-a-member-leaving-and-revoking-a-device)). Single-node, `501 SINGLE_NODE` |
 
 ## [channel]
 
-A channel mediates access to its services. `[channel]` is itself a replicated service, running in every channel, offering the controls and information that belong to that channel. Its members are identities, each at an access level; their devices are each identity's list's to say. Every POST but the origin and leaving needs `manage`, and a sealed channel refuses them all. Joining needs peers: single-node, inviting, accepting, requesting and welcoming fail with `501 SINGLE_NODE`.
+A channel mediates access to its services. `[channel]` is itself a replicated service, running in every channel, offering the controls and information that belong to that channel. Its members are identities, each at an access level; their devices are each identity's list's to say. Every POST but the origin, leaving and revoking one's own device needs `manage`, and a sealed channel refuses them all but revoking, which an identity's own channel takes too. Joining and parting need peers: single-node, inviting, accepting, requesting, welcoming, removing, leaving and revoking fail with `501 SINGLE_NODE`.
 
 | Call | Input | Output |
 |---|---|---|
@@ -100,13 +102,15 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 | `DELETE [channel]/requests/:request` | | `{}`: stops asking, whether by a request or an acceptance |
 | `POST [channel]/welcome` | `code`, `access` (default `write`) | `{identity, access}`: welcomes the identity a request code shows as a member, and answers it with this channel. An accepted invitation becomes a welcome on the device that made it, with its `invitation` in place of the access |
 | `GET [channel]/members` | | `[{identity, access}]` |
-| `DELETE [channel]/members/:identity` | | Not built: `503 UNREACHABLE`. To remove a member from the channel and every service in it: what they wrote before stays; what they write after is refused |
-| `POST [channel]/leave` | | Not built: `503 UNREACHABLE`. For you to leave the channel and every service in it, your devices deleting their copies. Needs no `manage` |
+| `DELETE [channel]/members/:identity` | | `{identity, kind: "removed", devices}`: removes a member from the channel and every service in it, and from its manage list: what its devices wrote up to what this device holds of each stays, and what they write past it is refused, until the identity is welcomed again ([channels.md](channels.md#removing-a-member-leaving-and-revoking-a-device)) |
+| `POST [channel]/leave` | | `{identity, kind: "removed", devices}`: you leave the channel, as removed by yourself; once it is published, your devices stop following the channel, delete their copies, and drop the refs your channels hold to it. Needs no `manage` |
+| `POST [channel]/revoke` | `device` | `{identity, kind: "revoked", devices}`: cuts off one of your own devices in this channel, past what this device holds of it, for good; `DELETE [identity]/devices/:pubkey` makes it in each channel. Needs no `manage` |
 | `POST [channel]/manage` | `add` | Not built: `503 UNREACHABLE`. To add to the channel's manage list |
 | `GET [channel]/manage` | | The channel's manage list |
 | `POST [channel]/ref` | `channel`, `kind`, `name`, `slug`, `cascade` | `{channel, kind, name, slug, cascade}`: a pointer to another channel from this one. It grants nothing; a second ref to the same channel replaces the first |
 | `GET [channel]/refs` | | `[{channel, kind, name, slug, cascade}]` |
 | `GET [channel]/ref` | `kind`, `slug` | `{channel, kind, name, slug, cascade}`, or a 404 |
+| `DELETE [channel]/refs/:channel` | | `{}`: drops this channel's ref to another |
 
 `cascade` takes `remove`, where losing access to this channel removes access to the one it points to, and `delete`, where deleting this channel deletes that one, given `manage` there.
 
@@ -116,4 +120,4 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 - Where a person sets a device's policy, the most access it accepts.
 - How an app's own service, such as a roles service, learns that a channel's members changed.
 - What a contact holds, and links, directories or a relay registry for passing codes; for now a code is a JSON token the app carries out of band.
-- Deleting a channel or a service, removing a member, leaving, and revoking a device.
+- Deleting a channel or a service, and what `cascade` does when a member is removed ([backlog](../stories/backlog/remove-member.md)).

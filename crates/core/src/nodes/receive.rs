@@ -21,8 +21,8 @@
 //!
 //! An author's later messages wait behind one of theirs held, since an
 //! acknowledgement is a high-water mark per author log. A device's own
-//! published op that p2panda echoes back is already logged, and is
-//! acknowledged at once.
+//! published op that p2panda echoes back is already logged: its seq is
+//! recorded (`publish`), and it is acknowledged.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,6 +31,7 @@ use std::time::Duration;
 use super::spaces::{Arrival, Followed, Held};
 use crate::carbon::Carbon;
 use crate::Op;
+use crate::ops::oplog::LogRow;
 use crate::ops::clock;
 use crate::ops::errors::{self, Evidence};
 use crate::ops::op::hash_holds;
@@ -66,7 +67,7 @@ impl Carbon {
   pub(crate) fn arrived(self: &Rc<Self>, arrival: Arrival) {
     let Some(followed) = self.followed(&arrival.space) else { return };
     if arrival.own {
-      return followed.ack(arrival.operation);
+      return self.published(&followed, &arrival);
     }
     if followed.held.borrow().iter().any(|held| held.arrival.author == arrival.author) {
       return followed.held.borrow_mut().push(Held { arrival, expiring: false });
@@ -95,7 +96,7 @@ impl Carbon {
   fn log_message(self: &Rc<Self>, followed: &Rc<Followed>, held: Held) {
     let (carbon, kept, time) = (Rc::clone(self), Rc::clone(followed), held.arrival.row.op.time);
     let (space, operation) = (held.arrival.space.clone(), held.arrival.operation);
-    let row = held.arrival.row.clone();
+    let row = LogRow { seq: Some(held.arrival.seq), ..held.arrival.row.clone() };
     self.receive(&space.clone(), row, Box::new(move |received| match received {
       Ok(()) => kept.ack(operation),
       Err(error) if error.status == 425 => {

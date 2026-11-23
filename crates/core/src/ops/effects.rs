@@ -177,7 +177,7 @@ impl Asker {
 }
 
 // The effects this device carries out, by name, with who may ask for each.
-const KNOWN: [(&str, Asker, Handler); 11] = [
+const KNOWN: [(&str, Asker, Handler); 13] = [
   ("call", Asker::Any, crate::calls::dispatch::call_effect),
   ("fetch", Asker::Any, crate::ops::fetch::fetch_effect),
   ("create", Asker::Carbon, crate::services::carbon::create_effect),
@@ -189,6 +189,8 @@ const KNOWN: [(&str, Asker, Handler); 11] = [
   ("request", Asker::Builtin, crate::nodes::pairing::request_effect),
   ("unrequest", Asker::Builtin, crate::nodes::pairing::end_effect),
   ("accept", Asker::Builtin, crate::nodes::pairing::accept_effect),
+  ("cutoff", Asker::Builtin, crate::nodes::removals::cutoff_effect),
+  ("revoke", Asker::Builtin, crate::nodes::removals::revoke_effect),
 ];
 
 // Carry out an effect within the time its service gives it, refuse it to a

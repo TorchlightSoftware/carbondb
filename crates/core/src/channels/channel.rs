@@ -9,9 +9,12 @@
 //! holds is which logs are there; which services each holds follows from its
 //! `[channel]`. The system's sit directly in the data directory.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use crate::error::Result;
+use crate::ops::cutoffs::Cutoffs;
 use crate::store::Store;
 use carbondb_service_bindings::migrations::Migration;
 
@@ -37,6 +40,8 @@ pub struct Channel {
   // Where its files sit.
   directory: PathBuf,
   log: Store,
+  // Its cutoffs as its log last held them, read again once they change.
+  cutoffs: RefCell<Option<Rc<Cutoffs>>>,
 }
 
 impl Channel {
@@ -45,12 +50,27 @@ impl Channel {
     std::fs::create_dir_all(directory).map_err(|error| crate::error::bad_request(format!("Cannot create {}: {error}", directory.display())))?;
     let log = Store::open(&log_path(directory, id))?;
     log.migrate(MIGRATIONS)?;
-    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log })
+    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, cutoffs: RefCell::default() })
   }
 
   // Its shared log.
   pub fn log(&self) -> &Store {
     &self.log
+  }
+
+  // The ops it refuses from devices it no longer takes ops from (`crate::ops::cutoffs`).
+  pub fn cutoffs(&self) -> Result<Rc<Cutoffs>> {
+    if let Some(cutoffs) = self.cutoffs.borrow().as_ref() {
+      return Ok(Rc::clone(cutoffs));
+    }
+    let cutoffs = Rc::new(Cutoffs::read(&self.log)?);
+    *self.cutoffs.borrow_mut() = Some(Rc::clone(&cutoffs));
+    Ok(cutoffs)
+  }
+
+  // Read its cutoffs again next time, now that they changed.
+  pub fn cutoffs_changed(&self) {
+    self.cutoffs.borrow_mut().take();
   }
 
   // Where one of its services' stores sits.

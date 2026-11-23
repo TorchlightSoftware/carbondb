@@ -21,29 +21,32 @@ use crate::{Db, Op};
 // device, made on the system handle, sorts first among those of its time.
 pub(crate) const ORDER: &str = "ORDER BY time, COALESCE(device, ''), hash";
 
-pub(crate) const COLUMNS: &str = "hash, time, device, author, key, input, version, effects, cause";
+pub(crate) const COLUMNS: &str = "hash, time, device, author, key, input, version, effects, cause, seq";
 
 // An op as its log row holds it, and as it travels between devices: the op;
 // once its first run has settled, the effects it made, whose outputs every
 // later run replays, none until then; and its cause, the op whose call made
-// it, if one did.
+// it, if one did. Its seq, its position in its device's p2panda log for the
+// channel, is what p2panda says of it on arrival, so it does not travel in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LogRow {
   pub op: Op,
   pub effects: Option<Vec<Made>>,
   #[serde(default)]
   pub cause: Option<String>,
+  #[serde(skip)]
+  pub seq: Option<u64>,
 }
 
 impl LogRow {
   // An op as it arrives from this device, before it has run, made by no other op's call.
   pub fn new(op: Op) -> LogRow {
-    LogRow { op, effects: None, cause: None }
+    LogRow { op, effects: None, cause: None, seq: None }
   }
 
   // An op made by another op's call, bound to it.
   pub fn caused(op: Op, cause: Option<String>) -> LogRow {
-    LogRow { op, effects: None, cause }
+    LogRow { op, effects: None, cause, seq: None }
   }
 
   // The service it is addressed to, by the name its channel gives it, `@carbon` for `[@carbon]`.
@@ -57,8 +60,8 @@ pub fn append(log: &dyn Db, row: &LogRow) -> Result<bool> {
   let op = &row.op;
   let effects = row.effects.as_ref().map(serde_json::to_string).transpose()?;
   let written = log.run(
-    &format!("INSERT OR IGNORE INTO carbon_oplog ({COLUMNS}, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-    &[json!(op.hash), json!(op.time), json!(op.device), json!(op.author), json!(op.key), json!(op.input.to_string()), json!(op.version), json!(effects), json!(row.cause), json!(row.service()?)],
+    &format!("INSERT OR IGNORE INTO carbon_oplog ({COLUMNS}, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+    &[json!(op.hash), json!(op.time), json!(op.device), json!(op.author), json!(op.key), json!(op.input.to_string()), json!(op.version), json!(effects), json!(row.cause), json!(row.seq), json!(row.service()?)],
   )?;
   Ok(written > 0)
 }
@@ -78,6 +81,12 @@ pub fn row(log: &dyn Db, hash: &str) -> Result<Option<LogRow>> {
 // written as an empty list. A later run leaves what its first run wrote.
 pub fn record_effects(log: &dyn Db, hash: &str, effects: &[Made]) -> Result<()> {
   log.run("UPDATE carbon_oplog SET effects = ? WHERE hash = ? AND effects IS NULL", &[json!(serde_json::to_string(effects)?), json!(hash)])?;
+  Ok(())
+}
+
+// Write the seq p2panda gave one of this device's own ops as it published it.
+pub fn record_seq(log: &dyn Db, hash: &str, seq: u64) -> Result<()> {
+  log.run("UPDATE carbon_oplog SET seq = ? WHERE hash = ? AND seq IS NULL", &[json!(seq), json!(hash)])?;
   Ok(())
 }
 
@@ -104,6 +113,24 @@ pub fn pointers(log: &dyn Db, service: &str) -> Result<Vec<Pointer>> {
   Ok(rows.iter().map(Pointer::of).collect())
 }
 
+// The ops that settled here that a change of cutoffs could change: those of
+// the identities given, and those refused, in the shared order.
+pub fn settled_of(log: &dyn Db, identities: &BTreeSet<String>) -> Result<Vec<LogRow>> {
+  let sql = format!("SELECT {COLUMNS} FROM carbon_oplog JOIN carbon_outcome USING (hash) WHERE outcome = 'refused' OR author IN (SELECT value FROM json_each(?)) {ORDER}");
+  log.all(&sql, &[json!(identities)])?.into_iter().map(to_row).collect()
+}
+
+// The highest seq this device holds from a device in a channel, none when it holds none of its ops.
+pub fn highest_seq(log: &dyn Db, device: &str) -> Result<Option<u64>> {
+  Ok(log.get("SELECT MAX(seq) AS seq FROM carbon_oplog WHERE device = ?", &[json!(device)])?["seq"].as_u64())
+}
+
+// The devices an identity's ops in a channel came from.
+pub fn devices_of(log: &dyn Db, identity: &str) -> Result<BTreeSet<String>> {
+  let rows = log.all("SELECT DISTINCT device FROM carbon_oplog WHERE author = ? AND device IS NOT NULL", &[json!(identity)])?;
+  Ok(rows.iter().map(|row| text(row, "device")).collect())
+}
+
 // The ops a cause's call made, each with the service it is addressed to.
 pub fn calls(log: &dyn Db, cause: &str) -> Result<Vec<(String, String)>> {
   let rows = log.all("SELECT hash, service FROM carbon_oplog WHERE cause = ?", &[json!(cause)])?;
@@ -117,13 +144,16 @@ pub fn record_outcome(log: &dyn Db, hash: &str, applied: bool) -> Result<Option<
   Ok(before)
 }
 
-// What became of an op on this device: applied, refused, or not yet known.
+// What last became of an op on this device: applied, refused, or not yet
+// known. Taking an op up again leaves it until the op's next run settles; a
+// late op's rewind forgets it (`forget_outcomes`).
 pub fn outcome(log: &dyn Db, hash: &str) -> Result<Option<bool>> {
   let row = log.get("SELECT outcome FROM carbon_outcome WHERE hash = ?", &[json!(hash)])?;
   Ok(row["outcome"].as_str().map(|outcome| outcome == "applied"))
 }
 
-// Forget the outcomes of ops a rewind made pending again.
+// Forget the outcomes of ops a late op's rewind made pending again: they
+// will see what it changed, so what became of them before no longer holds.
 pub fn forget_outcomes(log: &dyn Db, hashes: &[String]) -> Result<()> {
   hashes.iter().try_for_each(|hash| log.run("DELETE FROM carbon_outcome WHERE hash = ?", &[json!(hash)]).map(|_| ()))
 }
@@ -154,5 +184,5 @@ pub(crate) fn to_row(row: Value) -> Result<LogRow> {
     text("hash").unwrap_or_default(),
   );
   let effects = row["effects"].as_str().map(serde_json::from_str).transpose()?;
-  Ok(LogRow { op, effects, cause: text("cause") })
+  Ok(LogRow { op, effects, cause: text("cause"), seq: row["seq"].as_u64() })
 }

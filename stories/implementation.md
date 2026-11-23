@@ -173,8 +173,8 @@ GETs and watch re-runs use a second read-only connection in WAL mode, so they se
 ## Publishing
 
 - Each channel's log is its outbox. A publisher drains this device's ops whose outcome applied, and whose cause applied, with their recorded effects, also after a crash; a call refused on its own device stays in the log unpublished, its result saying why. Duplicates drop by op hash. The system, a local channel, is never published.
-- A `carbon_published` table in the channel's log records, by op hash, each op this device published, apart from its results, so a rewind forgetting results leaves it alone; a rewind can make an op publishable late and out of log order, so a position in the log would not do. The core's thread writes the row once p2panda accepts the publish, and the publisher sends every op this device made with an applied result and no row there, at start and after each commit. A crash between publishing and recording publishes once more.
-- p2panda streams replay unacknowledged operations after a restart, so the core acknowledges a received op once its row commits to the op log, which covers a crash on the receiving side: a logged op without a result applies when its space is next ready. A device's own op that p2panda echoes back drops as a duplicate.
+- Each op's log row keeps the seq p2panda gave it, recorded for an own op as p2panda echoes it back, so an op with a seq is published, and the publisher sends every op this device made with an applied outcome and no seq, at start and after each commit ([docs/sync.md](../docs/sync.md#publishing)). A crash between publishing and recording publishes once more.
+- p2panda streams replay unacknowledged operations after a restart, so the core acknowledges a received op once its row commits to the op log, which covers a crash on the receiving side: a logged op without a result applies when its space is next ready. A device's own op that p2panda echoes back records its seq.
 - A call resolves once this device has applied it, without waiting for other members.
 
 ## Repeatability
@@ -239,12 +239,10 @@ Built, in both directions, as [docs/sync.md](../docs/sync.md#joining) explains: 
 
 ## Removing a member and leaving
 
-- `DELETE [channel]/members/:identity` needs manage. It removes the member from the channel and every service in it: what they wrote before stays, and what they write after is refused.
-- `POST [channel]/leave` needs no manage. The leaver's devices delete their copies. It is best effort: it takes the member out in p2panda if p2panda allows that without manage, and otherwise stops their devices at once and leaves the removal to a manager; what is built is reported back.
-- p2panda discards a message whose author has lost write access by the time it is processed, so without a rule a message concurrent with a removal could survive on one replica and vanish on another.
-- The removal op carries the highest op the remover's device has seen from each device of the removed member. Every replica discards that member's ops above the cutoff, and rewind cleans up what depended on them ([backlog](backlog/remove-member.md)).
-- Discarding a removed member's unseen offline work is required behaviour.
-- Removing someone from a company removes them from its teams, through `cascade`.
+Built, with revoking a device, as [docs/channels.md](../docs/channels.md#removing-a-member-leaving-and-revoking-a-device) and [docs/replication.md](../docs/replication.md#cutoffs) explain: each records a cutoff, a position in each device's p2panda log, and every replica refuses what it cuts off past it. Still open:
+
+- p2panda discards a message whose author has lost write access by the time it is processed, so a message concurrent with a removal could survive on one replica and vanish on another ([backlog](backlog/verify-replica-op-sets.md)).
+- Removing someone from a company removes them from its teams, through `cascade` ([backlog](backlog/remove-member.md)).
 - A replica that keeps then discards an op shows it as rejected, while one where p2panda dropped it never holds it. Op history can differ though state matches.
 
 ## Sync, status and partitions

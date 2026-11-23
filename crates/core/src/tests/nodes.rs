@@ -46,7 +46,7 @@ fn publishes_each_op_this_device_applied_in_a_synced_channel_once() {
   let channel = carbon.channel(&identity.channel).unwrap();
   let hashes = |sql: &str| -> Vec<String> { channel.log().reader().unwrap().all(sql, &[]).unwrap().iter().map(|row| row["hash"].as_str().unwrap().to_string()).collect() };
   let applied = || hashes("SELECT hash FROM carbon_outcome WHERE outcome = 'applied' ORDER BY hash");
-  let published = || hashes("SELECT hash FROM carbon_published ORDER BY hash");
+  let published = || hashes("SELECT hash FROM carbon_oplog WHERE seq IS NOT NULL ORDER BY hash");
   crate::testing::until(|| !applied().is_empty() && published() == applied());
   assert_eq!(identity.channel.len(), 64, "the own channel's id is its p2panda space's");
   assert!(carbon.followed(&identity.personal).is_some());
@@ -70,7 +70,7 @@ fn message(space: &str, identity: &crate::Identity, device: &str, author: &str, 
   let actor = Actor { identity: Some(identity.id.clone()), device: Some(device.to_string()) };
   let call = <crate::Call as Routing>::from_key("POST [notes]/run").unwrap();
   let op = crate::ops::op::stamp(&actor, &call, &json!({"do": [{"insert": format!("note {n}")}]}), "notes-v1", time);
-  crate::nodes::spaces::Arrival { space: space.to_string(), operation: p2panda::Hash::digest([n]), author: author.to_string(), row: oplog::LogRow::new(op), own: false, signed: "{}".into() }
+  crate::nodes::spaces::Arrival { space: space.to_string(), operation: p2panda::Hash::digest([n]), author: author.to_string(), seq: u64::from(n), row: oplog::LogRow::new(op), own: false, signed: "{}".into() }
 }
 
 // The same message with its input changed after it was stamped.

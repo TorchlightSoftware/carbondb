@@ -58,7 +58,7 @@ fn an_op_refused_on_its_first_run_undoes_its_calls_and_none_of_them_is_published
   let post = entries(&jots)[0].hash.clone();
   let published = || crate::ops::published::unpublished(jots.channel.log(), &identity.device).unwrap().iter().any(|row| row.op.hash == post);
   assert!(!published(), "a call whose cause failed is not publishable");
-  let sent = jots.channel.log().reader().unwrap().get("SELECT 1 AS sent FROM carbon_published WHERE hash = ?", &[json!(post)]).unwrap();
+  let sent = jots.channel.log().reader().unwrap().get("SELECT 1 AS sent FROM carbon_oplog WHERE hash = ? AND seq IS NOT NULL", &[json!(post)]).unwrap();
   assert!(sent.is_null(), "and was never published");
 }
 

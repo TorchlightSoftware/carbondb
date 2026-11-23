@@ -57,6 +57,18 @@ sales.channel   // the channel's id
 - **`manage`** is CarbonDB's own permission, per channel, set at creation on the origin op and extended with `POST [channel]/manage`. It defaults to the calling identity. An empty list means no one may change the channel: add services or members, or delete it.
 - **Members are identities.** A manager invites an identity, or welcomes one that asked, with `[channel]`'s calls ([services.md](services.md#channel)); the channel records the identity at its access, and a manager's device adds the devices the identity's list names to the channel's space ([sync.md](sync.md#which-devices-hold-which-channels)). Joining needs peers: single-node, the creator is the only member, with `manage`.
 
+## Removing a member, leaving and revoking a device
+
+A manager removes a member (`DELETE [channel]/members/:identity`), a member leaves (`POST [channel]/leave`), and an identity revokes a lost device in each of its channels (`DELETE [identity]/devices/:pubkey`, [services.md](services.md#identity)). Each is an op of the channel whose `cutoff` effect records, for each device it cuts off, the highest position in that device's p2panda log for the channel that the device making it holds. What it cuts off is refused past that point on every replica, whatever order the ops arrive in:
+
+- **A cutoff is a position in a device's own log, never a time.** A device's p2panda log for a channel only grows and cannot be backdated, while an op's time is the device's own word. Ops the remover held stay; ops it had not seen are refused, and so is what depended on them ([replication.md](replication.md#cutoffs)).
+- **A removal cuts off every device of the identity:** those its list names and those the channel's log holds ops from. The member also leaves the channel's members and its manage list.
+- **Leaving is a removal made by the member itself,** and needs no manage. Once it is published, the leaver's devices stop following the channel, delete their copies and drop the refs their channels hold to it.
+- **Revoking cuts off one device for good.** The identity's list records the revocation, so the device acts for the identity nowhere again, and each channel the identity holds on the revoking device gets a cutoff of its own. The list never names those channels, which would reveal them to anyone who knows the identity. A device re-added comes back under a new key.
+- **Welcoming the identity again ends a removal** from the welcome's place on, never a revocation.
+- **A removal refused on its merits cuts off nothing,** and one not yet decided counts. So of two managers removing each other at once, the one later in the shared order wins on every replica: the earlier is decided while the later is still undecided, and counts against it.
+- **p2panda follows.** A device of a manager of the channel takes the devices cut off out of the channel's space, as it adds members' devices ([sync.md](sync.md#which-devices-hold-which-channels)). A device it does not know of yet cannot be taken out, but its ops are refused all the same.
+
 ## An identity's two channels
 
 `POST [@carbon]/identity` creates two channels, like `/` and `/home`:
@@ -77,8 +89,8 @@ sales.channel   // the channel's id
 
 ## Not built yet
 
-- Revoking a device ([backlog](../stories/backlog/revoke-device.md)), removing a member and leaving ([backlog](../stories/backlog/remove-member.md)).
+- What `cascade` does when a member is removed, and deleting a channel ([backlog](../stories/backlog/remove-member.md)).
 - The paper key ([backlog](../stories/backlog/paper-key.md)) and proofs an identity publishes in its list ([backlog](../stories/backlog/public-identity-proofs.md)).
 - Secure secret storage: dev and test keep keys in SQLite in plaintext, and production is meant to refuse to run without it.
 - Moving a channel to another parent ([backlog](../stories/backlog/reassign-space-parent.md)), and a parent's rules on its children's members ([backlog](../stories/backlog/parent-rules-on-child-members.md)).
-- Removing a service from a channel, deleting a channel, and moving a service to a new version ([backlog](../stories/backlog/upgrade-package-version.md)).
+- Removing a service from a channel, and moving a service to a new version ([backlog](../stories/backlog/upgrade-package-version.md)).

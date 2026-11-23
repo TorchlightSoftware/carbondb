@@ -14,3 +14,4 @@ The fix upstream is one line: drop a message that has no subscriber instead of e
 
 - Patch p2panda-net with a `[patch.crates-io]` fork carrying the one-line fix and offer it upstream, or work around it in CarbonDB by keeping each pairing topic subscribed until its node stops.
 - Once fixed, rerun the networked milestone tests in a loop to confirm the intermittent failures are gone, including the older 60 s wait.
+- A second cause may be at work. In one failing run, a device's p2panda ingest rejected another device's op with "expected backlink but none was given", because it arrived before the op before it in that log. Nothing retried it, so every later op in that log stayed out of reach. Whether this follows from the gossip failure, or happens on its own, is not known.

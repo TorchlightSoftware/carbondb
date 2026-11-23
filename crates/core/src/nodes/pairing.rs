@@ -293,11 +293,11 @@ impl Carbon {
   }
 
   // Make a call as an identity on this device, or as no one on the system handle, reporting a failure.
-  fn record(self: &Rc<Self>, channel: Option<&str>, identity: Option<&str>, key: &str, input: Value) {
+  pub(crate) fn record(self: &Rc<Self>, channel: Option<&str>, identity: Option<&str>, key: &str, input: Value) {
     let what = key.to_string();
     self.call(channel, identity, key, input, Box::new(move |recorded| {
       if let Err(error) = recorded {
-        eprintln!("[carbondb] {what} did not record a pairing: {}", error.message);
+        eprintln!("[carbondb] {what} failed: {}", error.message);
       }
     }));
   }
@@ -458,7 +458,7 @@ fn admits(caller: &ServiceCall) -> Result<Admits> {
 }
 
 // What every membership effect starts from: the identity acting, on this device, which syncs.
-fn acting(caller: &ServiceCall, what: &str) -> Result<String> {
+pub(crate) fn acting(caller: &ServiceCall, what: &str) -> Result<String> {
   if caller.carbon().config.sync == crate::config::SyncMode::None {
     return Err(single_node(what));
   }

@@ -2,10 +2,11 @@
 //! points to, its members, their invitations, and its manage list. It runs in
 //! every channel's own space.
 //!
-//! Every POST but the origin and leaving needs manage on the channel, and a
-//! sealed channel refuses every such POST after its seal. What changes p2panda
-//! or reaches another device is an effect, which only the builtin services
-//! make. Creating a channel or a service is the core's, through `[@carbon]`,
+//! Every POST but the origin, leaving and revoking one's own device needs
+//! manage on the channel. A sealed channel refuses every such POST after its
+//! seal, and leaving, but not revoking, which an identity's own channel takes
+//! too. What changes p2panda or reaches another device is an effect, which
+//! only the builtin services make. Creating a channel or a service is the core's, through `[@carbon]`,
 //! which then names the new service here, signed with the op's device key
 //! (`signature`), with the services it calls; one whose calls would close a
 //! cycle among the channel's services is refused (`calls`).
@@ -17,6 +18,15 @@
 //! becomes a welcome on the device that made it. Either way the channel
 //! records the identity, not its devices: those are its list's to say, and
 //! a manager's device adds them to the channel's space as its list names them.
+//!
+//! A member leaves (`POST /leave`), or a manager removes one (`DELETE
+//! /members/:identity`); either way the `cutoff` effect names the highest op
+//! the device making it had seen from each of the member's devices, and the
+//! channel takes none of their ops past it, on every replica, until the
+//! identity is welcomed back. An identity revokes one of its own devices here
+//! the same way (`POST /revoke`), for good. The cutoffs ride on these ops'
+//! rows in the channel's log, which the core reads them from, rather than in a
+//! table here, which a rewind of an earlier op would undo with them.
 
 pub mod calls;
 pub mod names;
@@ -128,6 +138,7 @@ fn entry(context: Context) {
     ("GET", "/members") => settle(&context, members(context.as_ref())),
     ("GET", "/invitations") => settle(&context, invitations(context.as_ref())),
     ("POST", "/leave") => leave(context),
+    ("POST", "/revoke") => revoke(context),
     ("POST", _) | ("DELETE", _) => managing(context, resource),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
@@ -156,6 +167,7 @@ fn managing(context: Context, resource: String) {
       after(&context, "unrequest", json!({"request": request}), |_, _| Ok(json!({})))
     }
     ("DELETE", resource) if resource.starts_with("/members/") => remove(context, resource["/members/".len()..].to_string()),
+    ("DELETE", resource) if resource.starts_with("/refs/") => settle(&context, unref(context.as_ref(), &resource["/refs/".len()..])),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
 }
@@ -199,18 +211,24 @@ fn origin(db: &dyn Db) -> Result<Origin> {
 
 // Whether the acting identity may change the channel: a manager, while it is not sealed.
 fn may_change(context: &dyn HandlerContext) -> Result<()> {
-  let actor = context.actor().identity.clone().ok_or_else(|| forbidden("Changing a channel needs an acting identity"))?;
-  let row = context.get("SELECT manage, sealed FROM origin", &[])?;
-  if row.is_null() {
-    return Err(not_found("This channel has no origin yet"));
-  }
-  if row["sealed"] == json!(1) {
-    return Err(forbidden("This channel is sealed and takes no further changes"));
-  }
-  match json_column(&row, "manage")?.contains(&actor) {
+  let actor = acting(context, "Changing a channel")?;
+  match unsealed(context)?.manage.contains(&actor) {
     true => Ok(()),
     false => Err(forbidden("Only a manager of this channel may change it")),
   }
+}
+
+// Its origin, while it is not sealed.
+fn unsealed(context: &dyn HandlerContext) -> Result<Origin> {
+  if context.get("SELECT sealed FROM origin", &[])?["sealed"] == json!(1) {
+    return Err(forbidden("This channel is sealed and takes no further changes"));
+  }
+  origin(context)
+}
+
+// The identity making a call.
+fn acting(context: &dyn HandlerContext, what: &str) -> Result<String> {
+  context.actor().identity.clone().ok_or_else(|| forbidden(format!("{what} needs an acting identity")))
 }
 
 fn seal(db: &dyn Db) -> Result<Value> {
@@ -373,15 +391,63 @@ fn members(db: &dyn Db) -> Result<Value> {
   Ok(json!(db.all("SELECT identity, access FROM member ORDER BY identity", &[])?))
 }
 
+// Remove a member, as a manager: cut off its devices, then take it off the
+// members and the managers.
 fn remove(context: Context, identity: String) {
-  after(&context, "remove", json!({"identity": identity}), move |context, _| {
+  if let Err(error) = member(context.as_ref(), &identity) {
+    return settle(&context, Err(error));
+  }
+  cut_off(&context, identity)
+}
+
+// Leave the channel, as a member of it, unless it is sealed: the same as being removed.
+fn leave(context: Context) {
+  let leaving = acting(context.as_ref(), "Leaving a channel").and_then(|identity| unsealed(context.as_ref()).and(member(context.as_ref(), &identity)).map(|()| identity));
+  match leaving {
+    Ok(identity) => cut_off(&context, identity),
+    Err(error) => settle(&context, Err(error)),
+  }
+}
+
+// Cut off an identity's devices, past the ops this device had seen from
+// them: the `cutoff` effect names them, and the identity is no longer a member.
+fn cut_off(context: &Context, identity: String) {
+  after(context, "cutoff", json!({"identity": identity, "kind": "removed"}), move |context, cut| {
     context.run("DELETE FROM member WHERE identity = ?", &[json!(identity)])?;
-    Ok(json!({}))
+    let manage: Vec<String> = origin(context.as_ref())?.manage.into_iter().filter(|manager| *manager != identity).collect();
+    context.run("UPDATE origin SET manage = ?", &[json!(manage)])?;
+    Ok(cut)
   })
 }
 
-fn leave(context: Context) {
-  after(&context, "leave", Value::Null, |_, _| Ok(json!({})))
+// Revoke one of the acting identity's own devices here, for good: the
+// `cutoff` effect checks the identity's list names it, and names the
+// highest op this device had seen from it.
+fn revoke(context: Context) {
+  #[derive(Deserialize)]
+  #[serde(deny_unknown_fields)]
+  struct Revoking {
+    device: String,
+  }
+  let revoking = acting(context.as_ref(), "Revoking a device").and_then(|identity| Ok((identity, serde_json::from_value::<Revoking>(context.input().clone())?)));
+  match revoking {
+    Ok((identity, Revoking { device })) => after(&context, "cutoff", json!({"identity": identity, "kind": "revoked", "device": device}), |_, cut| Ok(cut)),
+    Err(error) => settle(&context, Err(error)),
+  }
+}
+
+// An identity that is a member of this channel.
+fn member(db: &dyn Db, identity: &str) -> Result<()> {
+  match db.get("SELECT 1 AS present FROM member WHERE identity = ?", &[json!(identity)])?.is_null() {
+    true => Err(not_found(format!("{identity} is not a member of this channel"))),
+    false => Ok(()),
+  }
+}
+
+// Drop the ref to a channel, if there is one.
+fn unref(db: &dyn Db, channel: &str) -> Result<Value> {
+  db.run("DELETE FROM ref WHERE channel = ?", &[json!(channel)])?;
+  Ok(json!({}))
 }
 
 fn change_manage(context: Context) {

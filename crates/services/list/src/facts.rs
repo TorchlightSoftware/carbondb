@@ -2,9 +2,12 @@
 //! authors back. Each entry is one fact, at the place in its channel's shared
 //! order of the op that wrote it, published by that op's device. The list's
 //! origin names its first author, whose key its id is the hash of; every
-//! other author is listed by an author already listed. A reader keeps only the
-//! entries that chain back to the origin this way, in the channel's order, so
-//! an entry anyone else publishes on the list's topic counts for nothing.
+//! other author is listed by an author already listed, and an author is
+//! revoked by one listed and not revoked. A reader keeps only the entries that
+//! chain back to the origin this way, in the channel's order, so an entry
+//! anyone else publishes on the list's topic counts for nothing. A revoked
+//! author stays named: the ops it made before it was revoked still count, as
+//! far as each channel's cutoff for it says.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +33,15 @@ pub enum Fact {
   Origin { device: String, bundle: Option<String> },
   // An author listed by one already listed.
   Author { device: String, bundle: Option<String> },
+  // An author no longer acting for the list, revoked by one listed.
+  Revoked { device: String },
+}
+
+// An author as a list names it: its key bundle, and whether it was revoked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Author {
+  pub bundle: Option<String>,
+  pub revoked: bool,
 }
 
 // An entry of a list, as its stream carries it.
@@ -53,34 +65,40 @@ pub fn id_of(device: &str) -> String {
   hash(&json!({"key": "POST [list]/origin", "input": {"device": device}}))
 }
 
-// A list's authors, each with its key bundle, from the entries that arrived:
-// those of this list, each published by the device whose op wrote it, in the
-// channel's order, the origin first, every later author listed by one
-// listed before it.
-pub fn authors(list: &str, arrived: &[Signed]) -> BTreeMap<String, Option<String>> {
+// A list's authors, from the entries that arrived: those of this list, each
+// published by the device whose op wrote it, in the channel's order, the
+// origin first, every later author listed, or revoked, by one listed and not
+// revoked before it.
+pub fn authors(list: &str, arrived: &[Signed]) -> BTreeMap<String, Author> {
   let mut ordered: Vec<&Signed> = arrived.iter().filter(|signed| signed.entry.list == list && signed.entry.place.device == signed.signer).collect();
   ordered.sort_by(|one, other| one.entry.place.cmp(&other.entry.place));
-  ordered.into_iter().fold(BTreeMap::new(), |mut listed, signed| {
-    if let Some((device, bundle)) = admits(list, &listed, signed) {
-      listed.entry(device).or_insert(bundle);
-    }
-    listed
-  })
+  ordered.into_iter().fold(BTreeMap::new(), |listed, signed| admit(list, listed, signed))
 }
 
-// Whether a list names a device as an author: its origin device, whose key
-// its id is the hash of, before any entry arrives, or an author its entries list.
+// Whether a list names a device as an author, revoked or not: its origin
+// device, whose key its id is the hash of, before any entry arrives, or an
+// author its entries list.
 pub fn names(list: &str, arrived: &[Signed], device: &str) -> bool {
   id_of(device) == list || authors(list, arrived).contains_key(device)
 }
 
-// The author an entry lists, when the authors listed before it admit it.
-fn admits(list: &str, listed: &BTreeMap<String, Option<String>>, signed: &Signed) -> Option<(String, Option<String>)> {
+// The authors after an entry, when the authors before it admit it: its
+// origin, the first; an author listed, or revoked, by one acting for the list.
+fn admit(list: &str, mut listed: BTreeMap<String, Author>, signed: &Signed) -> BTreeMap<String, Author> {
+  let acting = listed.get(&signed.signer).is_some_and(|author| !author.revoked);
   match &signed.entry.fact {
-    Fact::Origin { device, bundle } if listed.is_empty() && *device == signed.signer && id_of(device) == list => Some((device.clone(), bundle.clone())),
-    Fact::Author { device, bundle } if listed.contains_key(&signed.signer) => Some((device.clone(), bundle.clone())),
-    _ => None,
+    Fact::Origin { device, bundle } if listed.is_empty() && *device == signed.signer && id_of(device) == list => {
+      listed.insert(device.clone(), Author { bundle: bundle.clone(), revoked: false });
+    }
+    Fact::Author { device, bundle } if acting => {
+      listed.entry(device.clone()).or_insert(Author { bundle: bundle.clone(), revoked: false });
+    }
+    Fact::Revoked { device } if acting => {
+      listed.entry(device.clone()).and_modify(|author| author.revoked = true);
+    }
+    _ => {}
   }
+  listed
 }
 
 #[cfg(test)]
@@ -140,6 +158,25 @@ mod tests {
   fn keeps_each_author_key_bundle() {
     let list = id_of("a1");
     let listed = authors(&list, &[signed("a1", &list, 1, origin("a1")), signed("a1", &list, 2, author("b2"))]);
-    assert_eq!(listed.get("b2"), Some(&Some("b2-bundle".to_string())));
+    assert_eq!(listed.get("b2").map(|author| author.bundle.clone()), Some(Some("b2-bundle".to_string())));
+  }
+
+  #[test]
+  fn an_author_revoked_by_one_acting_for_the_list_stays_named_and_acts_no_more() {
+    let list = id_of("a1");
+    let revoke = |device: &str| Fact::Revoked { device: device.into() };
+    let listed = [signed("a1", &list, 1, origin("a1")), signed("a1", &list, 2, author("b2"))];
+    let cases: [(&str, Vec<Signed>, &[&str]); 4] = [
+      ("revoked by the origin", vec![signed("a1", &list, 3, revoke("b2"))], &["b2"]),
+      ("revoked by a device not listed", vec![signed("x7", &list, 3, revoke("b2"))], &[]),
+      ("a revoked author revokes no one", vec![signed("a1", &list, 3, revoke("b2")), signed("b2", &list, 4, revoke("a1"))], &["b2"]),
+      ("nor lists anyone", vec![signed("b2", &list, 3, revoke("b2")), signed("b2", &list, 4, author("c3"))], &["b2"]),
+    ];
+    for (why, later, revoked) in cases {
+      let read = authors(&list, &[listed.to_vec(), later].concat());
+      assert_eq!(read.iter().filter(|(_, author)| author.revoked).map(|(device, _)| device.as_str()).collect::<Vec<_>>(), revoked, "{why}");
+      assert!(!read.contains_key("c3"), "{why}");
+      assert!(names(&list, &[listed.to_vec(), vec![signed("a1", &list, 3, revoke("b2"))]].concat(), "b2"), "{why}: still named");
+    }
   }
 }

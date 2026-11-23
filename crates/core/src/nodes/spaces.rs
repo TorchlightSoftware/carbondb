@@ -42,8 +42,8 @@ pub(crate) struct Followed {
   pub(crate) publishing: RefCell<HashSet<String>>,
   // Messages held unacknowledged, to be offered again (`crate::nodes::receive`).
   pub(crate) held: RefCell<Vec<Held>>,
-  // The devices being added as members now (`crate::nodes::members`).
-  pub(crate) adding: RefCell<HashSet<String>>,
+  // The devices being added or removed as members now (`crate::nodes::members`).
+  pub(crate) changing: RefCell<HashSet<String>>,
 }
 
 // A message held unacknowledged, and whether it fails once held too long, its device still unlisted.
@@ -60,13 +60,15 @@ impl Followed {
 }
 
 // A message that arrived on a p2panda space, for the core: the p2panda
-// operation it came in, its verified p2panda author, the op it carries,
-// whether this device published it, and the signed operation kept as
-// evidence should it fail the check.
+// operation it came in, its verified p2panda author and its seq in the
+// author's log for the space, the op it carries, whether this device
+// published it, and the signed operation kept as evidence should it
+// fail the check.
 pub(crate) struct Arrival {
   pub space: String,
   pub operation: Hash,
   pub author: String,
+  pub seq: u64,
   pub row: LogRow,
   pub own: bool,
   pub signed: String,
@@ -182,11 +184,11 @@ impl Carbon {
   // on the nodes' runtime, which acknowledges each message when the core says.
   fn follow(self: &Rc<Self>, space: &str, identity: &str, device: &str, joined: Space<LogRow>, subscription: p2panda::spaces::SpaceSubscription<LogRow>) {
     let (acks, acking) = unbounded_channel();
-    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), adding: RefCell::default() });
+    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default() });
     self.nodes.spaces.followed.borrow_mut().insert(space.to_string(), followed);
     super::runtime().spawn(forward(space.to_string(), subscription, self.nodes.spaces.arrivals.clone(), acking));
     self.publish(space);
-    self.admit_members(space);
+    self.converge_members(space);
   }
 
   // Stop following a space's p2panda space, as when the `[@carbon]` op that
@@ -222,7 +224,8 @@ async fn forward(space: String, mut subscription: p2panda::spaces::SpaceSubscrip
     tokio::select! {
       event = subscription.next() => match event {
         Some(StreamEvent::Processed { operation, source }) => {
-          let arrival = Arrival { space: space.clone(), operation: operation.id(), author: operation.author().to_hex(), row: operation.message().clone(), own: matches!(source, Source::Publish), signed: evidence(&operation) };
+          let seq = u64::from(operation.processed().operation.header.seq_num);
+          let arrival = Arrival { space: space.clone(), operation: operation.id(), author: operation.author().to_hex(), seq, row: operation.message().clone(), own: matches!(source, Source::Egress), signed: evidence(&operation) };
           unacknowledged.insert(operation.id(), operation);
           if arrivals.send(arrival).is_err() {
             return;

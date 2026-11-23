@@ -83,10 +83,10 @@ fn a_channel_names_a_service_only_on_carbons_signed_word() {
 }
 
 #[test]
-fn only_a_builtin_service_makes_the_effects_that_pair_and_publish() {
+fn only_a_builtin_service_makes_the_effects_that_pair_publish_and_cut_off() {
   let (_directory, carbon) = carbon();
   let identity = alice(&carbon);
-  for effect in ["invite", "welcome", "accept", "request", "publish"] {
+  for effect in ["invite", "welcome", "accept", "request", "publish", "cutoff", "revoke"] {
     let refused = on(&carbon, &identity.personal, &identity, "POST [notes]/run", json!({"do": [{"effect": effect, "input": {}}]})).unwrap_err();
     assert_eq!((refused.status, refused.message.clone()), (403, format!("Only a builtin service makes the effect {effect}")));
   }
@@ -101,7 +101,7 @@ fn only_a_manager_changes_a_channel() {
   let error = call_now(&carbon, &carbon.carbon_store(&personal.channel).unwrap(), &stranger, "POST [@carbon]/channel", json!({"name": "Room"})).unwrap_err();
   assert_eq!(error.status, 403);
   let leaving = call_now(&carbon, &personal, &stranger, "POST [channel]/leave", json!({})).unwrap_err();
-  assert_eq!(leaving.code, "UNREACHABLE", "leaving needs no manage, only peers");
+  assert_eq!(leaving.code, "NOT_FOUND", "leaving needs no manage, only to be a member");
   assert_eq!(on(&carbon, &identity.personal, &identity, "GET [channel]/refs", Value::Null).unwrap(), json!([]));
 }
 
@@ -117,9 +117,11 @@ fn refuses_what_needs_peers_and_what_breaks_the_rules() {
     ("POST [channel]/request", json!({}), "SINGLE_NODE"),
     ("POST [channel]/welcome", json!({"code": "scanned"}), "SINGLE_NODE"),
     ("POST [channel]/welcome", json!({"code": "scanned", "invitation": "i1"}), "NOT_FOUND"),
-    ("POST [channel]/leave", json!({}), "UNREACHABLE"),
+    ("POST [channel]/leave", json!({}), "SINGLE_NODE"),
+    ("POST [channel]/revoke", json!({"device": identity.device}), "SINGLE_NODE"),
     ("POST [channel]/manage", json!({"add": ["sally"]}), "UNREACHABLE"),
-    ("DELETE [channel]/members/sally", Value::Null, "UNREACHABLE"),
+    ("DELETE [channel]/members/sally", Value::Null, "NOT_FOUND"),
+    (&format!("DELETE [channel]/members/{}", identity.id), Value::Null, "SINGLE_NODE"),
     ("DELETE [channel]/invitations/i1", Value::Null, "NOT_FOUND"),
     ("POST [channel]/origin", json!({"kind": "team", "name": "x", "manage": []}), "CONFLICT"),
     ("POST [channel]/ref", json!({"channel": "c1"}), "BAD_REQUEST"),

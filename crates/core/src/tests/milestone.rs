@@ -122,37 +122,85 @@ fn chat_channel(carbon: &Rc<crate::Carbon>, alice: &crate::Identity, name: &str)
   channel
 }
 
-#[test]
-fn identities_join_channels_both_ways_and_a_members_new_device_follows_its_list() {
-  let (_relay, url) = relay();
+// Alice's phone, sally's phone and a fresh laptop, syncing through a relay
+// on localhost, with sally invited into alice's room, which she accepted.
+struct Room {
+  _relay: Server,
+  _directories: [tempfile::TempDir; 3],
+  phone: Rc<crate::Carbon>,
+  sallys: Rc<crate::Carbon>,
+  laptop: Rc<crate::Carbon>,
+  alice: crate::Identity,
+  sally: crate::Identity,
+  room: String,
+}
+
+fn sally_in_alices_room() -> Room {
+  let (relay, url) = relay();
   let sync = format!("mode = \"ref\"\nmdns = \"off\"\nrelays = [\"{url}\"]");
-  let ((_phone, phone), (_sallys, sallys), (_laptop, laptop)) = (syncing(&sync), syncing(&sync), syncing(&sync));
+  let ((phone_directory, phone), (sallys_directory, sallys), (laptop_directory, laptop)) = (syncing(&sync), syncing(&sync), syncing(&sync));
   [&phone, &sallys, &laptop].iter().for_each(|carbon| register_script(carbon, "chat", &[]));
   let alice = found(&phone, "alice", &[]);
   let sally = found(&sallys, "sally", &[]);
   let room = chat_channel(&phone, &alice, "Room");
-
-  // Alice invites sally into the room; sally accepts from her personal channel.
   let invited = on_awaited(&phone, &room, &alice, "POST [channel]/invite", json!({"contact": "sally"})).unwrap();
   on_awaited(&sallys, &sally.personal, &sally, "POST [channel]/accept", json!({"code": invited["code"]})).unwrap();
   until_within(NETWORK, || members(&phone, &room).contains(&sally.id) && holds(&sallys, &room, "chat"));
-  assert_eq!(on(&phone, &room, &alice, "GET [channel]/invitations", Value::Null).unwrap(), json!([]), "an accepted invitation is spent");
-  on_awaited(&sallys, &room, &sally, "POST [chat]/run", json!({"do": [{"insert": "from sally"}]})).unwrap();
-  until_within(NETWORK, || chat(&phone, &room) == ["from sally"]);
+  Room { _relay: relay, _directories: [phone_directory, sallys_directory, laptop_directory], phone, sallys, laptop, alice, sally, room }
+}
 
-  // Sally invites her laptop, which joins the room as her list comes to name it.
-  let invitation = on_awaited(&sallys, &sally.channel, &sally, "POST [identity]/invite", json!({"name": "Laptop"})).unwrap();
-  let accepted = awaited(|answer| laptop.call(None, None, "POST [@carbon]/accept", json!({"code": invitation["code"]}), answer)).unwrap();
-  until_within(NETWORK, || identities(&laptop)[0]["id"] == json!(sally.id));
-  let sallys_laptop = crate::Identity { device: accepted["device"].as_str().unwrap().to_string(), ..sally.clone() };
-  until_within(NETWORK, || holds(&laptop, &room, "chat"));
-  on_awaited(&laptop, &room, &sallys_laptop, "POST [chat]/run", json!({"do": [{"insert": "from sally's laptop"}]})).unwrap();
-  until_within(NETWORK, || chat(&phone, &room) == ["from sally", "from sally's laptop"]);
+// Sally invites the laptop as a device of hers, which joins the room as her list comes to name it: the laptop as sally.
+fn sallys_laptop(at: &Room) -> crate::Identity {
+  let invitation = on_awaited(&at.sallys, &at.sally.channel, &at.sally, "POST [identity]/invite", json!({"name": "Laptop"})).unwrap();
+  let accepted = awaited(|answer| at.laptop.call(None, None, "POST [@carbon]/accept", json!({"code": invitation["code"]}), answer)).unwrap();
+  until_within(NETWORK, || identities(&at.laptop)[0]["id"] == json!(at.sally.id));
+  until_within(NETWORK, || holds(&at.laptop, &at.room, "chat"));
+  crate::Identity { device: accepted["device"].as_str().unwrap().to_string(), ..at.sally.clone() }
+}
+
+#[test]
+fn identities_join_channels_both_ways_and_a_members_new_device_follows_its_list() {
+  let at = sally_in_alices_room();
+  let Room { phone, sallys, laptop, alice, sally, room, .. } = &at;
+  assert_eq!(on(phone, room, alice, "GET [channel]/invitations", Value::Null).unwrap(), json!([]), "an accepted invitation is spent");
+  on_awaited(sallys, room, sally, "POST [chat]/run", json!({"do": [{"insert": "from sally"}]})).unwrap();
+  until_within(NETWORK, || chat(phone, room) == ["from sally"]);
+
+  // Sally's laptop joins the room as her list comes to name it.
+  let sallys_laptop = sallys_laptop(&at);
+  on_awaited(laptop, room, &sallys_laptop, "POST [chat]/run", json!({"do": [{"insert": "from sally's laptop"}]})).unwrap();
+  until_within(NETWORK, || chat(phone, room) == ["from sally", "from sally's laptop"]);
 
   // Sally asks to join alice's desk, showing a code, which alice scans to welcome her.
-  let desk = chat_channel(&phone, &alice, "Desk");
-  let asked = on_awaited(&sallys, &sally.personal, &sally, "POST [channel]/request", json!({})).unwrap();
-  let welcomed = on_awaited(&phone, &desk, &alice, "POST [channel]/welcome", json!({"code": asked["code"]})).unwrap();
+  let desk = chat_channel(phone, alice, "Desk");
+  let asked = on_awaited(sallys, &sally.personal, sally, "POST [channel]/request", json!({})).unwrap();
+  let welcomed = on_awaited(phone, &desk, alice, "POST [channel]/welcome", json!({"code": asked["code"]})).unwrap();
   assert_eq!(welcomed, json!({"identity": sally.id, "access": "write"}));
-  until_within(NETWORK, || holds(&sallys, &desk, "chat") && holds(&laptop, &desk, "chat"));
+  until_within(NETWORK, || holds(sallys, &desk, "chat") && holds(laptop, &desk, "chat"));
+}
+
+// The devices a channel cuts off, on a device.
+fn cut_devices(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
+  carbon.opened(channel).and_then(|store| store.channel.cutoffs().ok()).map(|cutoffs| cutoffs.cut_devices().into_iter().collect()).unwrap_or_default()
+}
+
+#[test]
+fn a_revoked_device_is_cut_off_in_each_channel_of_its_identity_and_a_member_who_leaves_drops_the_channel() {
+  let at = sally_in_alices_room();
+  let Room { phone, sallys, sally, room, .. } = &at;
+  let sallys_laptop = sallys_laptop(&at);
+
+  // Sally revokes her laptop: her list marks it revoked, and alice's room cuts it off.
+  let revoked = on_awaited(sallys, &sally.channel, sally, &format!("DELETE [identity]/devices/{}", sallys_laptop.device), Value::Null).unwrap();
+  assert_eq!(revoked, json!({"pubkey": sallys_laptop.device, "revoked": true}));
+  until_within(NETWORK, || cut_devices(phone, room) == [sallys_laptop.device.clone()]);
+  let authors = on(sallys, &sally.channel, sally, "GET [list]/authors", Value::Null).unwrap();
+  let laptops = authors.as_array().unwrap().iter().find(|author| author["device"] == json!(sallys_laptop.device)).unwrap();
+  assert_eq!(laptops["revoked_by"], json!(sally.device));
+
+  // Sally leaves the room: alice's room no longer names her, and sally's phone no longer holds it.
+  on_awaited(sallys, room, sally, "POST [channel]/leave", Value::Null).unwrap();
+  until_within(NETWORK, || !members(phone, room).contains(&sally.id));
+  until_within(NETWORK, || !holds(sallys, room, "chat"));
+  assert!(cut_devices(phone, room).contains(&sally.device), "sally's phone is cut off");
 }

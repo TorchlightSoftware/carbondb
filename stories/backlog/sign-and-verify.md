@@ -20,4 +20,3 @@ Signing needs this device's private key, which only the system database holds, s
 ## Related
 
 - [Anyone can verify an identity's devices and public proofs](public-identity-proofs.md)
-- [A person can revoke a lost device](revoke-device.md)

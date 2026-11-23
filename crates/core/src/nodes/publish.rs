@@ -3,18 +3,20 @@
 //! ops that are publishable and not yet published, in the shared order, each
 //! with the effects its first run recorded and its cause: those that applied
 //! here, and whose cause did too, all the way up (`crate::ops::published`).
-//! Once p2panda accepts one, the core records it in the log. A crash between
-//! the two publishes it once more, and peers drop the duplicate by op hash.
+//! p2panda hands each one back as it publishes it, with its seq, which the
+//! core records in the log (`published`); until then it is being published.
+//! A crash between the two publishes it once more, and peers drop the
+//! duplicate by op hash.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use super::on_network;
-use super::spaces::Followed;
+use super::spaces::{Arrival, Followed};
 use crate::carbon::Carbon;
 use crate::error::{Result, internal};
-use crate::ops::oplog::LogRow;
-use crate::ops::published;
+use crate::ops::oplog::{self, LogRow};
+use crate::ops::{cutoffs, published};
 
 impl Carbon {
   // Publish this device's publishable ops in a channel that are not yet published.
@@ -40,13 +42,27 @@ impl Carbon {
       let accepted = target.publish(row).await.map_err(|error| internal(format!("Cannot publish an op: {error}")))?;
       accepted.await.map_err(|error| internal(format!("p2panda did not take an op: {error}")))
     };
-    let (carbon, kept, channel) = (Rc::clone(self), Rc::clone(followed), channel.to_string());
-    on_network(self, publishing, move |accepted| {
-      kept.publishing.borrow_mut().remove(&hash);
-      let recorded = accepted.and_then(|()| carbon.channel(&channel)).and_then(|opened| published::record(opened.log(), &hash));
-      if let Err(error) = recorded {
+    let (kept, channel) = (Rc::clone(followed), channel.to_string());
+    on_network(self, publishing, move |accepted: Result<()>| {
+      if let Err(error) = accepted {
+        kept.publishing.borrow_mut().remove(&hash);
         eprintln!("[carbondb] {channel} did not publish {hash}: {}", error.message);
       }
     });
+  }
+
+  // p2panda handed back one of this device's ops as it published it: its seq
+  // is recorded, and it is published. A cutoff it carries is now in p2panda.
+  pub(crate) fn published(self: &Rc<Self>, followed: &Followed, arrival: &Arrival) {
+    let hash = &arrival.row.op.hash;
+    let channel = match self.channel(&arrival.space).and_then(|channel| oplog::record_seq(channel.log(), hash, arrival.seq).map(|()| channel)) {
+      Ok(channel) => channel,
+      Err(error) => return eprintln!("[carbondb] {} did not record publishing {hash}: {}", arrival.space, error.message),
+    };
+    followed.publishing.borrow_mut().remove(hash);
+    followed.ack(arrival.operation);
+    if arrival.row.effects.as_deref().is_some_and(cutoffs::carried) {
+      self.cutoffs_changed(&channel);
+    }
   }
 }

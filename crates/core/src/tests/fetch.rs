@@ -27,7 +27,7 @@ fn fetch(carbon: &Rc<crate::Carbon>, identity: &crate::Identity, method: &str, r
 fn late(carbon: &Rc<crate::Carbon>, probe: &crate::ServiceStore, key: &str, input: Value, effects: Vec<Made>) {
   let actor = Actor { identity: Some("alice".into()), device: Some("laptop".into()) };
   let op = crate::ops::op::stamp(&actor, &crate::Call::from_key(key).unwrap(), &input, &carbon.services().version(&probe.runs.package), 1);
-  carbon.receive_in(&carbon.opened(&probe.id).unwrap(), oplog::LogRow { op, effects: Some(effects), cause: None }).unwrap();
+  carbon.receive_in(&carbon.opened(&probe.id).unwrap(), oplog::LogRow { op, effects: Some(effects), cause: None, seq: None }).unwrap();
   until(|| !outcomes(probe).contains(&Err(0)));
 }
 

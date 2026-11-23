@@ -53,4 +53,4 @@ This plan carries each service's ops between devices and identities with p2panda
 
 ## Docs this changes
 
-Once the assignment policy is settled, these passages, which describe an identity as a p2panda group of its devices, are rewritten for devices added directly: the Identity term in [README.md](README.md); Identity and devices, No secrets in replicated ops, Publishing an identity and Invitations in [implementation.md](implementation.md); and the [revoke device](backlog/revoke-device.md), [paper key](backlog/paper-key.md), [security review](backlog/security-review.md) and [public identity proofs](backlog/public-identity-proofs.md) backlog stories.
+Once the assignment policy is settled, these passages, which describe an identity as a p2panda group of its devices, are rewritten for devices added directly: the Identity term in [README.md](README.md); Identity and devices, No secrets in replicated ops, Publishing an identity and Invitations in [implementation.md](implementation.md); and the [paper key](backlog/paper-key.md), [security review](backlog/security-review.md) and [public identity proofs](backlog/public-identity-proofs.md) backlog stories.

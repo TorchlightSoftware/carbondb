@@ -10,7 +10,8 @@
 //! is its list's, so whoever receives an op from a device finds, from the
 //! identity the op names, the list that says whether the device acts for it.
 //! A device listed is listed by one already listed, so anyone holding the
-//! entries traces each device back to the origin.
+//! entries traces each device back to the origin. A device revoked, by one
+//! listed, acts for the list no more, and stays named, revoked.
 
 pub mod facts;
 
@@ -51,6 +52,7 @@ fn entry(context: Context) {
   match (context.method(), resource.as_str()) {
     ("POST", "/origin") => publish(context, |context, listing| write_origin(context, listing).map(|id| (Fact::Origin { device: listing.device.clone(), bundle: listing.bundle.clone() }, json!({"id": id, "device": listing.device})))),
     ("POST", "/authors") => publish(context, |context, listing| list_author(context, listing).map(|()| (Fact::Author { device: listing.device.clone(), bundle: listing.bundle.clone() }, json!({"device": listing.device})))),
+    ("POST", "/revoke") => publish(context, |context, listing| revoke(context, &listing.device).map(|()| (Fact::Revoked { device: listing.device.clone() }, json!({"device": listing.device, "revoked": true})))),
     ("GET", "/origin") => settle(&context, origin(context.as_ref())),
     ("GET", "/authors") => settle(&context, authors(context.as_ref())),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
@@ -96,16 +98,36 @@ fn write_origin(context: &dyn HandlerContext, listing: &Listing) -> Result<Strin
   Ok(id)
 }
 
-// List an author, as an author already listed.
+// List an author, as an author acting for the list.
 fn list_author(context: &dyn HandlerContext, listing: &Listing) -> Result<()> {
-  let by = context.actor().device.clone().unwrap_or_default();
-  if context.get("SELECT 1 AS present FROM author WHERE device = ?", &[json!(by)])?.is_null() {
-    return Err(forbidden("Only an author this list names lists another"));
-  }
+  acting(context, "lists another")?;
   if !context.get("SELECT 1 AS present FROM author WHERE device = ?", &[json!(listing.device)])?.is_null() {
     return Err(conflict(format!("This list already names {}", listing.device)));
   }
   insert_author(context, listing)
+}
+
+// Revoke an author, as an author acting for the list.
+fn revoke(context: &dyn HandlerContext, device: &str) -> Result<()> {
+  let by = acting(context, "revokes another")?;
+  let row = context.get("SELECT revoked_by FROM author WHERE device = ?", &[json!(device)])?;
+  if row.is_null() {
+    return Err(not_found(format!("This list does not name {device}")));
+  }
+  if !row["revoked_by"].is_null() {
+    return Err(conflict(format!("{device} is already revoked")));
+  }
+  context.run("UPDATE author SET revoked_by = ? WHERE device = ?", &[json!(by), json!(device)])?;
+  Ok(())
+}
+
+// The device acting: an author this list names that is not revoked.
+fn acting(context: &dyn HandlerContext, does: &str) -> Result<String> {
+  let by = context.actor().device.clone().unwrap_or_default();
+  match context.get("SELECT 1 AS present FROM author WHERE device = ? AND revoked_by IS NULL", &[json!(by)])?.is_null() {
+    true => Err(forbidden(format!("Only an author this list names, and has not revoked, {does}"))),
+    false => Ok(by),
+  }
 }
 
 fn insert_author(context: &dyn HandlerContext, listing: &Listing) -> Result<()> {
@@ -123,7 +145,7 @@ fn origin(db: &dyn Db) -> Result<Value> {
   }
 }
 
-// Its authors, in the order they were listed.
+// Its authors, in the order they were listed, each with the device that revoked it, if one did.
 fn authors(db: &dyn Db) -> Result<Value> {
-  Ok(json!(db.all("SELECT device, bundle FROM author ORDER BY time, listed_by, hash", &[])?))
+  Ok(json!(db.all("SELECT device, bundle, revoked_by FROM author ORDER BY time, listed_by, hash", &[])?))
 }

@@ -30,7 +30,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
   assert_eq!(answer(&identity.channel, "GET [identity]/origin", Value::Null), json!({"id": identity.id, "device": identity.device}));
   assert_eq!(answer(&identity.channel, "GET [identity]/devices", Value::Null), json!([{"pubkey": identity.device, "name": "Pixel9", "tags": ["manage"]}]));
   assert_eq!(answer(&identity.channel, "GET [list]/origin", Value::Null), json!({"id": identity.id, "device": identity.device}), "the identity's id is its list's");
-  assert_eq!(answer(&identity.channel, "GET [list]/authors", Value::Null), json!([{"device": identity.device, "bundle": null}]), "a device that does not sync has no key bundle to publish");
+  assert_eq!(answer(&identity.channel, "GET [list]/authors", Value::Null), json!([{"device": identity.device, "bundle": null, "revoked_by": null}]), "a device that does not sync has no key bundle to publish");
   let list = service(&carbon, &identity.channel, "list");
   assert_eq!(logged(&list), vec!["POST [list]/origin"], "[identity] reached its list by callsync");
   assert_eq!(answer(&identity.channel, "GET [channel]/ref", json!({"kind": "personal", "slug": "alice"}))["channel"], json!(identity.personal));
@@ -44,7 +44,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
 }
 
 #[test]
-fn renames_a_device_as_the_identity_itself_and_pairing_one_needs_peers() {
+fn renames_a_device_as_the_identity_itself_and_pairing_or_revoking_one_needs_peers() {
   let (_directory, carbon) = carbon();
   let identity = alice(&carbon);
   let renamed = on(&carbon, &identity.channel, &identity, &format!("PUT [identity]/devices/{}", identity.device), json!({"name": "Phone", "tags": []})).unwrap();
@@ -57,6 +57,7 @@ fn renames_a_device_as_the_identity_itself_and_pairing_one_needs_peers() {
     (Some(&identity.channel), "POST [identity]/invite", json!({"name": "Laptop"})),
     (Some(&identity.channel), "POST [identity]/welcome", json!({"code": "scanned", "name": "Laptop"})),
     (None, "POST [@carbon]/request", Value::Null),
+    (Some(&identity.channel), &format!("DELETE [identity]/devices/{}", identity.device), Value::Null),
   ];
   for (channel, key, input) in pairing {
     let refused = now(|answer| carbon.call(channel.map(String::as_str), Some(&identity.id), key, input, answer)).unwrap_err();

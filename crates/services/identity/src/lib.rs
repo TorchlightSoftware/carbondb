@@ -9,8 +9,11 @@
 //! the identity. It invites one (`POST /invite`), whose code the new device
 //! accepts; or it welcomes one that asked, scanning the code that device
 //! shows (`POST /welcome`). An accepted invitation becomes a welcome on the
-//! device that made it. What reaches another device is an effect, which only
-//! the builtin services make. Only the identity itself makes these calls.
+//! device that made it. A device lost or stolen is revoked (`DELETE
+//! /devices/:pubkey`): its list says so, and every channel the identity holds
+//! cuts it off past the ops it had seen from it, by the `revoke` effect. What
+//! reaches another device is an effect, which only the builtin services make.
+//! Only the identity itself makes these calls.
 
 use std::rc::Rc;
 
@@ -96,6 +99,7 @@ fn as_itself(context: Context, resource: String) {
     ("POST", "/welcome") => welcome(context),
     ("DELETE", resource) if resource.starts_with("/invitations/") => cancel(context, resource["/invitations/".len()..].to_string()),
     ("PUT", resource) if resource.starts_with("/devices/") => settle(&context, rename(context.as_ref(), &resource["/devices/".len()..])),
+    ("DELETE", resource) if resource.starts_with("/devices/") => revoke(context, resource["/devices/".len()..].to_string()),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
 }
@@ -252,6 +256,23 @@ fn rename(context: &dyn HandlerContext, pubkey: &str) -> Result<Value> {
     return Err(not_found(format!("No device {pubkey} acts for this identity")));
   }
   Ok(json!({"pubkey": pubkey, "name": name, "tags": tags}))
+}
+
+// Revoke a device: it is no longer noted here, its list revokes it, and the
+// `revoke` effect has each channel the identity holds on this device cut it off.
+fn revoke(context: Context, pubkey: String) {
+  match context.run("DELETE FROM device WHERE pubkey = ?", &[json!(pubkey)]) {
+    Ok(0) => return settle(&context, Err(not_found(format!("No device {pubkey} acts for this identity")))),
+    Ok(_) => {}
+    Err(error) => return settle(&context, Err(error)),
+  }
+  let caller = Rc::clone(&context);
+  Rc::clone(&context).callsync("POST [list]/revoke", json!({"device": pubkey}), Box::new(move |listed| {
+    if let Err(error) = listed {
+      return settle(&caller, Err(error));
+    }
+    after(&caller, "revoke", json!({"device": pubkey}), move |_, _| Ok(json!({"pubkey": pubkey, "revoked": true})))
+  }))
 }
 
 fn tags(row: &Value) -> Result<Vec<String>> {

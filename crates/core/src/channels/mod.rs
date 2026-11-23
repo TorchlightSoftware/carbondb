@@ -26,6 +26,8 @@ use crate::ops::clock;
 use crate::ops::effects::Made;
 use crate::ops::oplog::{self, LogRow};
 use crate::ops::pointers::Pointer;
+use crate::store::Reader;
+use crate::Db;
 use channel::{Channel, Kind, held_in};
 use service::{CARBON, RunState, Runs, ServiceStore};
 
@@ -198,13 +200,13 @@ impl Carbon {
     removed.map_or(Ok(()), |store| remove_files(store.channel.store_path(id)))
   }
 
-  // Delete this device's copy of a channel: its log and its own stores
+  // Delete this device's copy of a channel: its log and every store of it
   // removed, and its p2panda space no longer followed.
   pub(crate) fn forget_channel(&self, id: &str) -> Result<()> {
     self.unfollow(id);
     let removed = self.open.channels.borrow_mut().remove(id);
     let Some(channel) = removed else { return Ok(()) };
-    [id.to_string(), channel.carbon()].iter().try_for_each(|store| {
+    stores_of(&channel)?.iter().try_for_each(|store| {
       self.open.stores.borrow_mut().remove(store);
       remove_files(channel.store_path(store))
     })?;
@@ -285,6 +287,16 @@ impl Carbon {
 // A store's pointer to an op.
 pub(crate) fn pointer_to(row: &LogRow) -> Pointer {
   Pointer { hash: row.op.hash.clone(), time: row.op.time, device: row.op.device.clone() }
+}
+
+// The stores of a channel on this device: its `[channel]`'s, its
+// `[@carbon]`'s, and one for each service its `[channel]` names.
+fn stores_of(channel: &Channel) -> Result<Vec<String>> {
+  let reader = Reader::open(&channel.store_path(&channel.id))?;
+  let named = reader.all("SELECT space FROM service", &[]);
+  reader.end()?;
+  let named = named?.iter().filter_map(|row| row["space"].as_str().map(str::to_string)).collect::<Vec<_>>();
+  Ok([channel.id.clone(), channel.carbon()].into_iter().chain(named).collect())
 }
 
 // Remove a database file and its write-ahead files.

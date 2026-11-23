@@ -1,12 +1,14 @@
 //! Who holds a channel, in p2panda: the devices each of its members' lists
-//! names, at the member's access. A channel records its members as
-//! identities (`[channel]`), never their devices, which are each identity's
-//! list's to say (`lists`). p2panda adds devices to a space one by one, and
-//! only a member at `manage` adds any, so a device of a manager of the
-//! channel, whenever it is online, follows each member's list and adds the
-//! devices it names that the channel's space lacks: as the channel is
-//! followed, as its members change, and as a member's list changes. Their key
-//! bundles come from the list too. Adding a device already added changes
+//! names, at the member's access, but those revoked, and none the channel cut
+//! off (`crate::ops::cutoffs`). A channel records its members as identities
+//! (`[channel]`), never their devices, which are each identity's list's to
+//! say (`lists`). p2panda adds and removes devices one by one, and only a
+//! member at `manage` does, so a device of a manager of the channel, whenever
+//! it is online, follows each member's list, adds the devices it names that
+//! the channel's space lacks, and removes those the channel cut off: as the
+//! channel is followed, as its members change, as a member's list changes,
+//! and as its cutoffs change. Their key bundles come from the list too.
+//! Adding a device already added, or removing one already gone, changes
 //! nothing, so this also repairs what a crash cut short. It is best effort
 //! until p2panda lets an identity act as a group of its devices
 //! (stories/backlog/upstream-group-write.md).
@@ -32,24 +34,29 @@ struct Admitted {
 }
 
 impl Carbon {
-  // Add to a channel's space the devices its members' lists name that it
-  // lacks, when the identity whose node follows it manages the channel.
-  pub(crate) fn admit_members(self: &Rc<Self>, space: &str) {
+  // Match a channel's space to its members, when the identity whose node
+  // follows it manages the channel: add the devices their lists name that it
+  // lacks, and remove those the channel cut off.
+  pub(crate) fn converge_members(self: &Rc<Self>, space: &str) {
     let Some(followed) = self.followed(space) else { return };
-    let members = match self.managed_members(space, &followed.identity) {
-      Ok(Some(members)) => members,
-      Ok(None) => return,
+    let planned = self.managed_members(space, &followed.identity).and_then(|members| Ok((members, self.channel(space)?.cutoffs()?.cut_devices())));
+    let (members, cut) = match planned {
+      Ok((Some(members), cut)) => (members, cut),
+      Ok((None, _)) => return,
       Err(error) => return eprintln!("[carbondb] {space}: {}", error.message),
     };
     members.keys().for_each(|identity| self.follow_list(&followed.identity, identity));
-    let admitted: Vec<Admitted> = members.iter().flat_map(|(identity, access)| self.authors(identity).into_iter().map(move |(device, bundle)| Admitted { device, bundle, access: *access })).filter(|admitted| admitted.device != followed.device && !followed.adding.borrow().contains(&admitted.device)).collect();
-    if admitted.is_empty() {
+    let changing = |device: &String| *device == followed.device || followed.changing.borrow().contains(device);
+    let listed = members.iter().flat_map(|(identity, access)| self.authors(identity).into_iter().filter(|(_, author)| !author.revoked).map(move |(device, author)| Admitted { device, bundle: author.bundle, access: *access }));
+    let admitted: Vec<Admitted> = listed.filter(|admitted| !cut.contains(&admitted.device) && !changing(&admitted.device)).collect();
+    let removed: Vec<String> = cut.into_iter().filter(|device| !changing(device)).collect();
+    if admitted.is_empty() && removed.is_empty() {
       return;
     }
-    followed.adding.borrow_mut().extend(admitted.iter().map(|admitted| admitted.device.clone()));
+    followed.changing.borrow_mut().extend(admitted.iter().map(|admitted| admitted.device.clone()).chain(removed.iter().cloned()));
     let (carbon, space, target) = (Rc::clone(self), space.to_string(), Arc::clone(&followed.space));
     self.with_node(&followed.identity.clone(), Box::new(move |node| {
-      let devices: Vec<String> = admitted.iter().map(|admitted| admitted.device.clone()).collect();
+      let devices: Vec<String> = admitted.iter().map(|admitted| admitted.device.clone()).chain(removed.iter().cloned()).collect();
       let added = async move {
         let node = node?;
         for admitted in &admitted {
@@ -58,13 +65,14 @@ impl Carbon {
           }
         }
         let keys = admitted.iter().map(|admitted| Ok((key(&admitted.device)?, admitted.access))).collect::<Result<Vec<_>>>()?;
-        add_members(&target, &keys).await
+        add_members(&target, &keys).await?;
+        remove_members(&target, &removed.iter().map(|device| key(device)).collect::<Result<Vec<_>>>()?).await
       };
       let finished = Rc::clone(&carbon);
       on_network(&carbon, added, move |added: Result<()>| {
         if let Some(followed) = finished.followed(&space) {
           devices.iter().for_each(|device| {
-            followed.adding.borrow_mut().remove(device);
+            followed.changing.borrow_mut().remove(device);
           });
         }
         if let Err(error) = added {
@@ -102,9 +110,23 @@ fn key(device: &str) -> Result<VerifyingKey> {
 
 // Add devices to a space at their access, those that are not yet its members.
 pub(crate) async fn add_members(space: &Space<LogRow>, devices: &[(VerifyingKey, AccessLevel)]) -> Result<()> {
-  let members: Vec<String> = space.members().await.map_err(|error| internal(format!("Cannot read a space's members: {error}")))?.into_iter().map(|(member, _)| member.to_hex()).collect();
+  let members = members_of(space).await?;
   for (device, access) in devices.iter().filter(|(device, _)| !members.contains(&device.to_hex())) {
     space.add(*device, *access).await.map_err(|error| internal(format!("Cannot add device {device}: {error}")))?;
   }
   Ok(())
+}
+
+// Remove devices from a space, those that are still its members.
+async fn remove_members(space: &Space<LogRow>, devices: &[VerifyingKey]) -> Result<()> {
+  let members = members_of(space).await?;
+  for device in devices.iter().filter(|device| members.contains(&device.to_hex())) {
+    space.remove(*device).await.map_err(|error| internal(format!("Cannot remove device {device}: {error}")))?;
+  }
+  Ok(())
+}
+
+// The devices a space holds now.
+async fn members_of(space: &Space<LogRow>) -> Result<Vec<String>> {
+  Ok(space.members().await.map_err(|error| internal(format!("Cannot read a space's members: {error}")))?.into_iter().map(|(member, _)| member.to_hex()).collect())
 }
