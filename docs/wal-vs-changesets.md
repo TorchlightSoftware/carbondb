@@ -6,7 +6,7 @@ This is for anyone changing how CarbonDB reads a service's rows as they stood ea
 
 ## What a read of the past needs
 
-A read through `callsync`, made inside an op, answers as of that op's place in the shared order ([replication.md](replication.md#consistent-reads)). A store applies ops in the order they reach it, so no single commit need hold every row as it stood at a place. One row's history is in order, though, so each statement looks up one row by its whole key, and that row is read as it stood. Two ways can give that row:
+A read through `callsync`, made inside an op, answers as of that op's place in the shared order ([architecture.md](architecture.md#consistent-reads)). A store applies ops in the order they reach it, so no single commit need hold every row as it stood at a place. One row's history is in order, though, so each statement looks up one row by its whole key, and that row is read as it stood. Two ways can give that row:
 
 - **A kept WAL.** Each op records the SQLite snapshot of the commit it started from, and the store never checkpoints, so every commit stays readable (`sqlite3_snapshot_open`). The row is read at the snapshot of the first op after the reader's place that wrote it.
 - **Changesets.** Each op's result keeps its changeset, which rewinds invert. A changeset holds a deleted row whole, and for an update the old values of the columns it changed, so undoing, newest first, the changes the ops after the reader's place made to the row gives the row as it stood.

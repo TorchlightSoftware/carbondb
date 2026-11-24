@@ -1,6 +1,6 @@
 # Design goals: CarbonDB as a runtime for services
 
-CarbonDB lets a service written in the shape of an ordinary backend service (named calls, SQL tables, handlers) run on every member's device, with the replication protocol taking the place of HTTP. This note records who is responsible for what, how an op is applied, and a first sketch of the API. [implementation.md](implementation.md) holds the full agreed design, [services.md](../docs/services.md) the builtin calls, [packages.md](packages.md) how services are packaged and versioned, [oplog-examples.md](oplog-examples.md) worked examples, and [docs/replication.md](../docs/replication.md) how replicas order, rewind and replay ops and their effects.
+CarbonDB lets a service written in the shape of an ordinary backend service (named calls, SQL tables, handlers) run on every member's device, with the replication protocol taking the place of HTTP. This note records who is responsible for what, how an op is applied, and a first sketch of the API. [implementation.md](implementation.md) holds the full agreed design, [services.md](../docs/services.md) the builtin calls, [packages.md](packages.md) how services are packaged and versioned, [oplog-examples.md](oplog-examples.md) worked examples, and [docs/architecture.md](../docs/architecture.md) how replicas order, rewind and replay ops and their effects.
 
 ## The promise to a service author
 
@@ -97,12 +97,12 @@ The schemas, routes, validation, roles and merge strategy of app services, beyon
 ## Undo, write sets and read sets
 
 - **Session extension (the target for undo).** SQLite records the rows an op wrote, with old and new values. That changeset is both the undo record (rusqlite has `Changeset::invert`) and the op's write set. rusqlite is pinned to 0.39.0, the newest version that links beside p2panda's sqlx. That has compiled and run in a scratch crate, but not yet beside a live p2panda node.
-- **Authorizer (read sets in the core).** SQLite reports every table and column a statement reads as it is prepared. That gives each op's read set at table and column level, without knowing any schema. It cannot see which rows a WHERE clause matched, so the core finds the one row a statement looks up by its whole key, confirmed by SQLite's query planner; see [reading one row](../docs/replication.md#reading-one-row-by-its-key). It also refuses a service's statement that names CarbonDB's `carbon_` tables or reaches another file.
+- **Authorizer (read sets in the core).** SQLite reports every table and column a statement reads as it is prepared. That gives each op's read set at table and column level, without knowing any schema. It cannot see which rows a WHERE clause matched, so the core finds the one row a statement looks up by its whole key, confirmed by SQLite's query planner; see [reading one row](../docs/architecture.md#reading-one-row-by-its-key). It also refuses a service's statement that names CarbonDB's `carbon_` tables or reaches another file.
 - **Why read sets.** When a late op arrives, an op after it must re-run if it read anything the late op wrote. Write sets alone cannot tell that.
 
 ## Stories
 
-What a person can do on a single device is built, and explained in [docs/](../docs/): the calls in [services.md](../docs/services.md), channels and identities in [channels.md](../docs/channels.md), how a service starts and settles its calls in [lifecycle.md](../docs/lifecycle.md), and replication on one device in [replication.md](../docs/replication.md). Adding a device to an identity and a member to a channel are built over p2panda, and explained in [sync.md](../docs/sync.md#joining). This story needs more of [syncing over p2panda](p2panda-sync.md):
+What a person can do on a single device is built, and explained in [docs/](../docs/): the calls in [services.md](../docs/services.md), channels, identities and replication in [architecture.md](../docs/architecture.md), and how a service starts and settles its calls in [lifecycle.md](../docs/lifecycle.md). Adding a device to an identity and a member to a channel are built over p2panda, and explained in [sync.md](../docs/sync.md#joining). This story needs more of [syncing over p2panda](p2panda-sync.md):
 
 8. [A person can call a service in a shared channel](08-call-shared-channel.md)
 
@@ -294,4 +294,4 @@ native.register(name, manifestPath,
 
 ## Implementation
 
-See [implementation.md](implementation.md), [docs/replication.md](../docs/replication.md), and [p2panda-sync.md](p2panda-sync.md) for syncing services over p2panda.
+See [implementation.md](implementation.md), [docs/architecture.md](../docs/architecture.md), and [p2panda-sync.md](p2panda-sync.md) for syncing services over p2panda.

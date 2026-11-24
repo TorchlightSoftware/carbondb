@@ -4,7 +4,7 @@ Status: backlog
 
 ## Idea
 
-The design returns a paper key once from `POST [@carbon]/identity` and never stores it; the build returns none, because recovery is not designed ([docs/channels.md](../../docs/channels.md#not-built-yet)). A paper key is an offline device: in Keybase's device chain it is a full-powered device key, and it is the usual way back in when every device is lost.
+The design returns a paper key once from `POST [@carbon]/identity` and never stores it; the build returns none, because recovery is not designed ([docs/architecture.md](../../docs/architecture.md#not-built-yet)). A paper key is an offline device: in Keybase's device chain it is a full-powered device key, and it is the usual way back in when every device is lost.
 
 Already agreed (see [implementation](../implementation.md)): the paper key is an `[identity]` entry only, and stays out of p2panda until recovery is designed.
 

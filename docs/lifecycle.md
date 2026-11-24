@@ -1,6 +1,6 @@
 # A service's lifecycle
 
-A service a channel names runs on every device that holds it. This page follows it on one device: how its package is registered and compiled, how each of its spaces starts before it applies anything, the states it moves through, the work each call to it may do, and how long its side effects may take. What a service is and how a channel names it are in [channels.md](channels.md); how its component runs, in [wasm-services.md](wasm-services.md).
+A service a channel names runs on every device that holds it. This page follows it on one device: how its package is registered and compiled, how each of its spaces starts before it applies anything, the states it moves through, the work each call to it may do, and how long its side effects may take. What a service is and how a channel names it are in [architecture.md](architecture.md); how its component runs, in [wasm-services.md](wasm-services.md).
 
 ## Registering a package
 

@@ -20,12 +20,12 @@ The fix is one package form for every replicated service, builtins included: a s
 CarbonDB's own manifest, baked into the package and covered by its hash: a service asking for different bindings is a different version. It holds:
 
 - the service's canonical name. A host registers it under a name of its own, which overrides it on that device;
-- `calls`: the other services it calls, by the names a channel gives them; a channel's services and what they call form a graph with no cycle ([channels.md](../docs/channels.md#calls-between-services));
+- `calls`: the other services it calls, by the names a channel gives them; a channel's services and what they call form a graph with no cycle ([architecture.md](../docs/architecture.md#calls-between-services));
 - `quota`: the work each call to the service may do, in milliseconds of work on the reference machine, 20 when it names none; each effect's `timeout` under `[effects.<name>]` (see [lifecycle.md](../docs/lifecycle.md#quota-and-timeouts));
 - `version`: the version the package declares, semver canonically. It is advisory: CarbonDB records it beside the hash and never trusts it, since only the hash says which code ran. Not built: the runtime refuses it as an unknown field for now;
 - `vars`: constants the handlers read. Not built, and refused for now, like `version`;
 - `sql` bindings: at most one binding name, since the service's tables, its op log and its results share one file. How a service shapes its storage, such as by migrations, is internal to it: its own `setup` applies and tracks them;
-- `effects`: what the service does outside its own tables, by name, such as `[effects.fetch] replicate = "never"`. `never`, the default, makes the effect on an op's first run only and replays its recorded output; `always` makes it again on every run on every replica, never recorded. An effect left out takes the default. See [docs/replication.md](../docs/replication.md#effects-are-made-once).
+- `effects`: what the service does outside its own tables, by name, such as `[effects.fetch] replicate = "never"`. `never`, the default, makes the effect on an op's first run only and replays its recorded output; `always` makes it again on every run on every replica, never recorded. An effect left out takes the default. See [docs/architecture.md](../docs/architecture.md#effects-are-made-once).
 
 The runtime refuses a `service.toml` with any field or value it does not know, so a later setting is an addition. There are no environments: each service is isolated already, so one config serves every device.
 

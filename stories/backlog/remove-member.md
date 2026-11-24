@@ -2,7 +2,7 @@
 
 Status: backlog
 
-Removing a member, leaving and revoking a device are built ([docs/channels.md](../../docs/channels.md#removing-a-member-leaving-and-revoking-a-device)). What remains:
+Removing a member, leaving and revoking a device are built ([docs/architecture.md](../../docs/architecture.md#removing-a-member-leaving-and-revoking-a-device)). What remains:
 
 ## To decide
 

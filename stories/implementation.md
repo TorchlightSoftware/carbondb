@@ -1,6 +1,6 @@
 # CarbonDB first draft: implementation notes
 
-Status: agreed — single-node built (build steps 1 and 2): the whole app interface, each service with its own SQLite file, op log and results, channels naming their services, calls between services and other effects made once and recorded on the op's log row, `fetch`, watches, every service a WebAssembly component, and each service's lifecycle, quotas and timeouts, explained in [docs/](../docs/); rewind and replay built on a single device (step 4, first half), in [docs/replication.md](../docs/replication.md); the HTTP adapter (step 3) is app code, not built; p2panda sync's first milestone, an identity's devices joining and syncing, built and explained in [docs/sync.md](../docs/sync.md); what follows in [p2panda-sync.md](p2panda-sync.md)
+Status: agreed — single-node built (build steps 1 and 2): the whole app interface, each service with its own SQLite file, op log and results, channels naming their services, calls between services and other effects made once and recorded on the op's log row, `fetch`, watches, every service a WebAssembly component, and each service's lifecycle, quotas and timeouts, explained in [docs/](../docs/); rewind and replay built on a single device (step 4, first half), in [docs/architecture.md](../docs/architecture.md); the HTTP adapter (step 3) is app code, not built; p2panda sync's first milestone, an identity's devices joining and syncing, built and explained in [docs/sync.md](../docs/sync.md); what follows in [p2panda-sync.md](p2panda-sync.md)
 
 This is everything we agreed that the code has to honour, gathered in one place for whoever builds the first draft. The numbered stories say what a person cannot do yet, [docs/services.md](../docs/services.md) lists the builtin calls, and [oplog-examples.md](oplog-examples.md) shows them in use. This file covers what happens underneath. Where older notes disagree with it, this file wins.
 
@@ -11,14 +11,14 @@ The spec is the app interface: what an app calls and what CarbonDB guarantees in
 1. **Single-node CarbonDB:** the Rust core behind napi-rs, with no p2panda, delivering the whole app interface below. Ops already go through each service's OpWriter, op log, pending ops and results, the same path synced ops will take, and each op's session changeset already says which tables it wrote.
 2. **[chat] on it:** `main()` loads CarbonDB, registers [chat] with `carbon.services.add('chat', chat)` and reaches its channel through refs. [chat] stays small, resembling an ordinary backend service with minimal dependencies, with plain SQL and no build step.
 3. **A small JS HTTP adapter** in front of [chat]. Not built: the tests call a channel handle directly, and an adapter is app code (see [Remote access stays outside CarbonDB](#remote-access-stays-outside-carbondb)).
-4. **Replicated mode:** rewind and p2panda spaces, switched on by config with no change to the app. Rewind and replay are built on a single device ([docs/replication.md](../docs/replication.md)); syncing over p2panda is planned in [p2panda-sync.md](p2panda-sync.md).
+4. **Replicated mode:** rewind and p2panda spaces, switched on by config with no change to the app. Rewind and replay are built on a single device ([docs/architecture.md](../docs/architecture.md)); syncing over p2panda is planned in [p2panda-sync.md](p2panda-sync.md).
 
 The hello world is create a channel, add [chat] to it, post, edit, delete, list and watch, on single-node CarbonDB. Adding a member and joining arrive with replicated mode ([docs/sync.md](../docs/sync.md#joining)). Richer service runtimes come later on the same app interface.
 
 ## The app interface
 
 - **Setup:** an app's `main()` loads CarbonDB with its TOML config, registers each service with `carbon.services.add(name, impl)`, where `impl` is the service's exported module (its `manifest`, `setup` and `calls`), and gets the `carbon` handle. Whether it runs single-node or replicated is a config setting, so switching is a config change, not a refactor of the app.
-- **Handles:** one per channel, reached through refs from `carbon` (see [docs/channels.md](../docs/channels.md#reaching-channels-refs-and-handles)).
+- **Handles:** one per channel, reached through refs from `carbon` (see [docs/architecture.md](../docs/architecture.md#reaching-channels-refs-and-handles)).
 - **`call(key, input)`:** runs the handler of the service the channel names in the key and resolves with its result, or rejects with a service error. A GET answers at once; a write once this device has applied it and the watches its commit owes a run have run again.
 - **Quota and timeouts:** every call does as much work as its service's `quota` allows, or rejects with a `422`, the same on every device; each side effect answers within its timeout, or with a `504` (see [lifecycle.md](../docs/lifecycle.md#quota-and-timeouts)).
 - **`watch(key, fn)`:** re-runs a GET and hands `fn` the result after each commit that touched what it read, and returns a function that stops it.
@@ -85,7 +85,7 @@ None of this has run on real p2panda nodes yet. Each item is a design risk for r
 
 ## Channels and services
 
-Built single-node, and explained in [docs/channels.md](../docs/channels.md): what a channel and a service are, creating channels and services, the rules on `[channel]`, refs and handles, access and manage, and an identity's two channels. What replication adds:
+Built single-node, and explained in [docs/architecture.md](../docs/architecture.md): what a channel and a service are, creating channels and services, the rules on `[channel]`, refs and handles, access and manage, and an identity's two channels. What replication adds:
 
 - Each channel is one p2panda space, carrying its one log, addressed to every service it names. Channels do not nest in p2panda: adding a group as a member gives everyone in it access, which is not what a parent and child mean.
 - Only the core creates spaces, as steps of a `[@carbon]` op, which runs once on the device that made it and is never replayed. p2panda creates a service's space there, and `[@carbon]` names it in its channel with `POST [channel]/services` or `POST [channel]/ref`, ops every peer reads the space id from; `[channel]` names a service only with a signature by the op's device key over it, which only `[@carbon]` can make. That id is the space id, naming the instance and its op log; single-node, the core derives it from the op instead. The package hash, the service's version, is tracked apart from it and decides which ops the space may run. Recognising a channel an interrupted call already created is left to [recovering after a crash](backlog/crash-recovery.md).
@@ -118,13 +118,13 @@ Built single-node, and explained in [docs/channels.md](../docs/channels.md): wha
 
 ### Effects
 
-What a handler does outside its own service's tables is an effect: calling another service, creating a channel's or service's space, changing p2panda membership, a handshake with another device. How they work, precisely, is in [docs/replication.md](../docs/replication.md#effects-are-made-once).
+What a handler does outside its own service's tables is an effect: calling another service, creating a channel's or service's space, changing p2panda membership, a handshake with another device. How they work, precisely, is in [docs/architecture.md](../docs/architecture.md#effects-are-made-once).
 
 - An effect is made once, on the op's first run, on the device that made it. Its output, success or failure, is recorded on the op's log row, in the order the handler asked for it, when the first run settles, and travels with the op. The core never interprets an output; the service decides what is a failure.
 - Every later run, on another device or after a rewind here, gets the recorded outputs in order instead of making the effects again. A run asking for more effects than the first run made gets an unreachable failure, the same on every replica.
 - A service declares its effects in its `service.toml`, `[effects.<name>] replicate = "never"` (the default) or `"always"`, which makes the effect again on every run on every replica, never recorded.
-- One table holds each effect this device makes by name, with who may ask for it: `call` and `fetch`, open to any service; `create` and `sign`, only `[@carbon]`'s; and the effects by which devices join identities and identities channels, and `[list]` publishes, only the builtins' ([docs/replication.md](../docs/replication.md)). Any other effect fails as unreachable.
-- A call's answer is what the other service answered on this device at that moment. Within a channel, the op a call makes is bound to the caller's op, its cause, and follows it: undone when the cause is refused, published only once it applied ([docs/replication.md](../docs/replication.md#causes)). Across channels only delivery is guaranteed. Report-back is rejected: a caller that needs the current answer asks again.
+- One table holds each effect this device makes by name, with who may ask for it: `call` and `fetch`, open to any service; `create` and `sign`, only `[@carbon]`'s; and the effects by which devices join identities and identities channels, and `[list]` publishes, only the builtins' ([docs/architecture.md](../docs/architecture.md)). Any other effect fails as unreachable.
+- A call's answer is what the other service answered on this device at that moment. Within a channel, the op a call makes is bound to the caller's op, its cause, and follows it: undone when the cause is refused, published only once it applied ([docs/architecture.md](../docs/architecture.md#causes)). Across channels only delivery is guaranteed. Report-back is rejected: a caller that needs the current answer asks again.
 - A call to a service this device holds no copy of that it can run, being pull-only or not a member, fails as unreachable, the same on every run.
 
 The steps for each op:
@@ -156,8 +156,8 @@ GETs and watch re-runs use a second read-only connection in WAL mode, so they se
 
 ## Late ops and rewind
 
-- Each op's writes are recorded as a SQLite session changeset, which is both its undo record and its write set. The authorizer gives its read set by table, narrowed to one row when a statement looks it up by its whole key ([docs/replication.md](../docs/replication.md#reading-one-row-by-its-key)).
-- Rewind lives in its own module beside dispatch: it decides whether a late op fits in place and which later ops to undo; undoing a changeset is a store primitive. Each op's read set and changeset are kept with its result, never sent. How it works, precisely, is in [docs/replication.md](../docs/replication.md).
+- Each op's writes are recorded as a SQLite session changeset, which is both its undo record and its write set. The authorizer gives its read set by table, narrowed to one row when a statement looks it up by its whole key ([docs/architecture.md](../docs/architecture.md#reading-one-row-by-its-key)).
+- Rewind lives in its own module beside dispatch: it decides whether a late op fits in place and which later ops to undo; undoing a changeset is a store primitive. Each op's read set and changeset are kept with its result, never sent. How it works, precisely, is in [docs/architecture.md](../docs/architecture.md).
 - Taking the write set from the changeset, in single-node mode too, was chosen over the authorizer's record of written tables:
   - It is exact. The authorizer counts a table as written when a statement naming it is prepared, even one that changes no rows; a changeset holds only net row changes, so a no-op update or an insert deleted again re-runs no watch.
   - It is one record. What a watch treats as written is exactly what rewind undoes and checks for overlap, so they cannot disagree.
@@ -201,7 +201,7 @@ A test harness runs the same ops on two fresh databases in different delivery or
 
 ## Identity and devices
 
-What is built is explained in [docs/channels.md](../docs/channels.md#an-identitys-two-channels) and [docs/sync.md](../docs/sync.md#joining): an identity's own channel runs `[list]`, which publishes the devices that act for it and whose id is the identity's, and `[identity]`, which keeps their private names and tags; a device joins by request and welcome, or by invitation and acceptance; and a manager's device adds each member's devices to a shared channel's space as their lists name them.
+What is built is explained in [docs/architecture.md](../docs/architecture.md#an-identitys-two-channels) and [docs/sync.md](../docs/sync.md#joining): an identity's own channel runs `[list]`, which publishes the devices that act for it and whose id is the identity's, and `[identity]`, which keeps their private names and tags; a device joins by request and welcome, or by invitation and acceptance; and a manager's device adds each member's devices to a shared channel's space as their lists name them.
 
 - p2panda's intended shape is an identity as a group of its devices, added to a space once. p2panda's high-level API refuses write through a group, so for now CarbonDB adds each device to each channel's space directly ([upstream group write](backlog/upstream-group-write.md)), and a member's new device joins a shared channel only once a manager's device is online.
 - p2panda does not implement Manage for a group, so CarbonDB's own manage, per identity, maps onto each device acting for it.
@@ -239,7 +239,7 @@ Built, in both directions, as [docs/sync.md](../docs/sync.md#joining) explains: 
 
 ## Removing a member and leaving
 
-Built, with revoking a device, as [docs/channels.md](../docs/channels.md#removing-a-member-leaving-and-revoking-a-device) and [docs/replication.md](../docs/replication.md#cutoffs) explain: each records a cutoff, a position in each device's p2panda log, and every replica refuses what it cuts off past it. Still open:
+Built, with revoking a device, as [docs/architecture.md](../docs/architecture.md#removing-a-member-leaving-and-revoking-a-device) explains: each records a cutoff, a position in each device's p2panda log, and every replica refuses what it cuts off past it. Still open:
 
 - p2panda discards a message whose author has lost write access by the time it is processed, so a message concurrent with a removal could survive on one replica and vanish on another ([backlog](backlog/verify-replica-op-sets.md)).
 - Removing someone from a company removes them from its teams, through `cascade` ([backlog](backlog/remove-member.md)).

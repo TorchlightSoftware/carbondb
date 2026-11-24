@@ -26,7 +26,9 @@ CarbonDB is an experiment in creating a general purpose framework for applicatio
 
 ## Status
 
-The core syncs each service's ops between an identity's devices over p2panda, or runs single-node with `mode = "none"` ([docs/sync.md](docs/sync.md)). Each service runs in a channel, with its own SQLite file and op log, and services call each other by message. Rewind and replay are built and tested on a single device: ops received from other devices apply in one shared order, a late op rewinds only what it must, and what a service does outside its own tables (an effect) is made once and replayed after ([docs/replication.md](docs/replication.md)). Every service runs as a WebAssembly component on the core's WASM host, whatever language it was written in ([docs/wasm-services.md](docs/wasm-services.md)). The design is in [stories/](stories/README.md), and the channel model's interface in [stories/services.md](docs/services.md).
+**Start with [docs/architecture.md](docs/architecture.md):** how channels, services and their replicas fit together, and what `call` and `callsync` guarantee.
+
+Each service runs in a channel, with its own SQLite file, beside the channel's one op log; services call each other by message, through `call`, or through `callsync`, which binds a write to the op that made it and answers a read as of that op's place. Ops apply in one shared order on every replica, a late op rewinds only what it must, and what a service does outside its own tables (an effect) is made once and replayed after ([docs/architecture.md](docs/architecture.md)). The core syncs each channel's ops between devices over p2panda, or runs single-node with `mode = "none"` ([docs/sync.md](docs/sync.md)). Every service runs as a WebAssembly component on the core's WASM host, whatever language it was written in ([docs/wasm-services.md](docs/wasm-services.md)). The builtin calls are in [docs/services.md](docs/services.md), and the design still to build in [stories/](stories/README.md).
 
 This should be considered a first draft that shows you what the API surface looks like, and what it looks like to build an app on top of CarbonDB.
 
@@ -80,7 +82,7 @@ The app then calls the channel's service, `lobby.call('POST [chat]/messages', {t
  - an identity's own channel, shared only by its devices, and its "personal channel" for apps and data
  - channels for organizations, or friends & family, nested for teams and departments
  - each service in its own SQLite file with its op log: oplog sync, rewind, playback (CRDT semantics)
- - services call each other by message; effects are made once and replayed after
+ - services call each other by message, through `call` or `callsync`; effects are made once and replayed after
  - every service a WebAssembly component on the core's own thread: the builtins in Rust, [chat] in JavaScript.
  - `fetch` for services over `wasi:http`, each request recorded as an effect.
  - each service starts before it answers: its package compiled off the core's thread and kept on disk, its setup, and an optional health check, bounded by a startup timeout; calls wait for it.
@@ -96,7 +98,7 @@ The interface is in [packages/carbondb/README.md](packages/carbondb/README.md); 
  - every received op is checked before it is logged, its device against its identity's list; what fails is kept as evidence and never applied
 
 **Next:**
-    - fetching packages from peers, the assignment policy, and inviting members to channels ([stories/p2panda-sync.md](stories/p2panda-sync.md)).
+    - fetching packages from peers and the assignment policy ([stories/p2panda-sync.md](stories/p2panda-sync.md)).
 
 `npm test` runs everything: the Rust tests, a native build, the JS services built into components, and the JS and end-to-end tests. It needs Rust and Node 22. After changing a builtin service or ServiceBindings, `scripts/build-components` rebuilds the committed components; it needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
 
@@ -104,11 +106,11 @@ The interface is in [packages/carbondb/README.md](packages/carbondb/README.md); 
 
 - [perspectives/brandon/components/](perspectives/brandon/components/README.md): one file per architectural component (identity, device constellation, contacts, private communication, blind relay nodes, state synchronization, storage, wallet, client platform, service calls), with what is agreed and what is open.
 - [perspectives/brandon/platforms/](perspectives/brandon/platforms/README.md): evaluations of the candidate platforms and the feature matrix.
-- [docs/](docs/): how what is built works: [services.md](docs/services.md), every builtin call; [channels.md](docs/channels.md), channels, refs, access and identities; [lifecycle.md](docs/lifecycle.md), registering, starting, quotas and timeouts; [replication.md](docs/replication.md), the shared order, rewind and effects; [wasm-services.md](docs/wasm-services.md), services as WebAssembly components.
+- [docs/](docs/): how what is built works: [architecture.md](docs/architecture.md), the entry point: channels and services, refs, access and identities, the shared order, rewind, effects, `call` and `callsync`, and cutoffs; [services.md](docs/services.md), every builtin call; [lifecycle.md](docs/lifecycle.md), registering, starting, quotas and timeouts; [sync.md](docs/sync.md), carrying ops over p2panda, lists and joining; [wasm-services.md](docs/wasm-services.md), services as WebAssembly components; [p2panda-impl.md](docs/p2panda-impl.md), how CarbonDB uses p2panda and where delivery time goes; [holochain.md](docs/holochain.md), how CarbonDB compares to Holochain; [wal-vs-changesets.md](docs/wal-vs-changesets.md), why consistent reads rebuild rows from changesets.
 - [stories/](stories/README.md): what a person cannot do yet, the design still to build, and the backlog.
 - [crates/core/](crates/core/): the `carbondb` crate, the Rust core: `calls/`, the one path every call takes, the deadline of a call another service makes, and watches; `channels/`, each channel's one log and the store of each service it names, with its own SQLite file, and their lifecycle; `ops/`, applying ops in the shared order, rewind and effects; `wasm/`, the host every service runs on; `app/`, how an app reaches the core, on a thread of its own; and `services/`, the registry and `[@carbon]`, the part of the core that answers as a local service. The builtins it embeds are committed in `builtins/`.
 - [crates/service-bindings/](crates/service-bindings/): ServiceBindings, the toolkit a Rust service builds with: the `carbondb:service` WIT world every service exports; the API footprint a service exposes, its `setup`, entry point and the handler context each call receives; with its `guest` feature, exporting a Rust service as a component; an opt-in helper that applies D1-style migrations; the content hash every replica agrees on; and `carbondb-package`, which embeds a `service.toml` in a component.
-- [crates/services/](crates/services/): the builtin services `[channel]` and `[identity]`, each a crate with its own `service.toml`, migrations and source, written against ServiceBindings alone and built as components by [scripts/build-components](scripts/build-components); and `[probe]`, a component the core's tests run.
+- [crates/services/](crates/services/): the builtin services `[channel]`, `[identity]` and `[list]`, each a crate with its own `service.toml`, migrations and source, written against ServiceBindings alone and built as components by [scripts/build-components](scripts/build-components); and `[probe]`, a component the core's tests run.
 - [crates/node/](crates/node/): the core's Node bindings, through napi-rs.
 - [packages/carbondb/](packages/carbondb/README.md): `carbondb`, the JS runtime apps use.
 - [packages/services/chat/](packages/services/chat/): `@tlsft/carbondb-svc-chat`, the [chat] service.

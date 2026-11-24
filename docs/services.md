@@ -2,7 +2,7 @@
 
 The goal is to make setting up a project planning board, a CRM, or bookkeeping, as easy as starting a group chat.
 
-To accomplish this, CarbonDB runs services, which implement an application's functionality. Services live together in channels, where they can call each other, and any member of a channel can call its services. How channels nest, reach each other and grant access is in [channels.md](channels.md); how a service starts and what a call waits for, in [lifecycle.md](lifecycle.md).
+To accomplish this, CarbonDB runs services, which implement an application's functionality. Services live together in channels, where they can call each other, and any member of a channel can call its services. How channels nest, reach each other and grant access is in [architecture.md](architecture.md); how a service starts and what a call waits for, in [lifecycle.md](lifecycle.md).
 
 ## Concepts
 
@@ -23,7 +23,7 @@ const foocorp = carbon.ref('identity:alice').ref('personal:alice').ref('channel:
 await foocorp.call('POST [chat]/messages', {text: 'hi'})
 ```
 
-A call on a handle reaches the service the channel names `[name]`; a name the channel does not name gets a 404. A GET is answered from this device's copy and never becomes an op. A write runs in one transaction in its service's own file: its queries answer at once, and its writes commit when the handler resolves or roll back when it fails. A call it makes to another service in the channel is a message, made once and recorded; what that service did stays even when this call then fails ([replication.md](replication.md#effects-are-made-once)). A write that fails on this device is never published.
+A call on a handle reaches the service the channel names `[name]`; a name the channel does not name gets a 404. A GET is answered from this device's copy and never becomes an op. A write runs in one transaction in its service's own file: its queries answer at once, and its writes commit when the handler resolves or roll back when it fails. A call it makes to another service in the channel through `call` is a message, made once and recorded, and what that service did stays even when this call then fails; through `callsync`, a write follows this call and a read answers as of its place ([architecture.md](architecture.md#in-brief)). A write that fails on this device is never published.
 
 ### Watching
 
@@ -82,7 +82,7 @@ A replicated service shared between all the devices that belong to an identity: 
 | `POST [identity]/welcome` | `code`, `name`, `tags` | `{pubkey, name, tags}`: welcomes the device a request code shows, noted with its name and tags and listed in the identity's list, and answers it with the identity. An accepted invitation becomes a welcome on the device that made it, with its `invitation` in place of the name and tags |
 | `PUT [identity]/devices/:pubkey` | `name`, `tags` | `{pubkey, name, tags}` |
 | `GET [identity]/devices` | | `[{pubkey, name, tags}]` |
-| `DELETE [identity]/devices/:pubkey` | | `{pubkey, revoked: true}`: revokes a device lost or stolen: forgets its name and tags, revokes it in the identity's list, and cuts it off in every channel the identity holds on this device, by `POST [channel]/revoke` in each ([channels.md](channels.md#removing-a-member-leaving-and-revoking-a-device)). Single-node, `501 SINGLE_NODE` |
+| `DELETE [identity]/devices/:pubkey` | | `{pubkey, revoked: true}`: revokes a device lost or stolen: forgets its name and tags, revokes it in the identity's list, and cuts it off in every channel the identity holds on this device, by `POST [channel]/revoke` in each ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)). Single-node, `501 SINGLE_NODE` |
 
 ## [channel]
 
@@ -92,7 +92,7 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 |---|---|---|
 | `GET [channel]/origin` | | `{kind, name, manage}`: what the channel is, written when it was created |
 | `POST [channel]/seal` | | `{sealed: true}`: the channel refuses every later POST |
-| `POST [channel]/services` | `name`, `space`, `package`, `version`, `calls`, `signature` | `{name, service, version}`: names a service `[@carbon]` created, with the services it calls; only with the op's device key's signature over what it names, which only `[@carbon]` makes; a 409 when its calls would close a cycle among the channel's services ([channels.md](channels.md#calls-between-services)) |
+| `POST [channel]/services` | `name`, `space`, `package`, `version`, `calls`, `signature` | `{name, service, version}`: names a service `[@carbon]` created, with the services it calls; only with the op's device key's signature over what it names, which only `[@carbon]` makes; a 409 when its calls would close a cycle among the channel's services ([architecture.md](architecture.md#calls-between-services)) |
 | `GET [channel]/services` | | `[{name, service, package, version, calls}]` |
 | `POST [channel]/invite` | `contact` (a label, optional), `access` (default `write`) | `{invitation, code, expires}`: an invitation for an identity to accept with `POST [channel]/accept`. Only this device answers it, once |
 | `GET [channel]/invitations` | | `[{invitation, contact, access, by, expires}]`: invitations not yet accepted, visible to every member |
@@ -102,7 +102,7 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 | `DELETE [channel]/requests/:request` | | `{}`: stops asking, whether by a request or an acceptance |
 | `POST [channel]/welcome` | `code`, `access` (default `write`) | `{identity, access}`: welcomes the identity a request code shows as a member, and answers it with this channel. An accepted invitation becomes a welcome on the device that made it, with its `invitation` in place of the access |
 | `GET [channel]/members` | | `[{identity, access}]` |
-| `DELETE [channel]/members/:identity` | | `{identity, kind: "removed", devices}`: removes a member from the channel and every service in it, and from its manage list: what its devices wrote up to what this device holds of each stays, and what they write past it is refused, until the identity is welcomed again ([channels.md](channels.md#removing-a-member-leaving-and-revoking-a-device)) |
+| `DELETE [channel]/members/:identity` | | `{identity, kind: "removed", devices}`: removes a member from the channel and every service in it, and from its manage list: what its devices wrote up to what this device holds of each stays, and what they write past it is refused, until the identity is welcomed again ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)) |
 | `POST [channel]/leave` | | `{identity, kind: "removed", devices}`: you leave the channel, as removed by yourself; once it is published, your devices stop following the channel, delete their copies, and drop the refs your channels hold to it. Needs no `manage` |
 | `POST [channel]/revoke` | `device` | `{identity, kind: "revoked", devices}`: cuts off one of your own devices in this channel, past what this device holds of it, for good; `DELETE [identity]/devices/:pubkey` makes it in each channel. Needs no `manage` |
 | `POST [channel]/manage` | `add` | Not built: `503 UNREACHABLE`. To add to the channel's manage list |

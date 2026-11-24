@@ -4,7 +4,7 @@
 //! read more than one row by key; an op placed before the reader that changes
 //! a row it read runs it again; a reader of a stopped service stops with it
 //! and resumes with it; and a service calls only those it declares
-//! (docs/replication.md).
+//! (docs/architecture.md).
 
 use super::*;
 use crate::testing::{hung, register_script};

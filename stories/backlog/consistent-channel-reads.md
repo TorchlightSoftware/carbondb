@@ -1,10 +1,10 @@
 # Reads are consistent within a channel
 
-Status: implemented — pending review: `callsync` in the core, its as-of reads rebuilt from changesets, waits and reader re-runs, tested as cases 1, 3, 6, 8 and 12 and the example under "Reading the past" ([replication.md](../../docs/replication.md#consistent-reads), [wal-vs-changesets.md](../../docs/wal-vs-changesets.md)), and in the JavaScript package; `call` bounded by its caller's timeout for it; not built: the cost cases 5, 7 and 9–11, and pruning changesets and the op log
+Status: implemented — pending review: `callsync` in the core, its as-of reads rebuilt from changesets, waits and reader re-runs, tested as cases 1, 3, 6, 8 and 12 and the example under "Reading the past" ([architecture.md](../../docs/architecture.md#consistent-reads), [wal-vs-changesets.md](../../docs/wal-vs-changesets.md)), and in the JavaScript package; `call` bounded by its caller's timeout for it; not built: the cost cases 5, 7 and 9–11, and pruning changesets and the op log
 
 ## Why
 
-Within one service, an op reads and writes in one transaction at its place in the shared order, and a late op that changes what it read re-runs it ([replication.md](../../docs/replication.md#a-late-op-is-tried-in-place-first)). Across services in a channel, writes are consistent: a call follows the op that made it, its cause ([replication.md](../../docs/replication.md#causes)). Reads are not. Today a GET one service makes of another inside a write is answered from the other service's current snapshot on the author's device, recorded as a `call` effect, and replayed from that record on every other replica, so every replica agrees on an answer that may be stale or forged. Access control is the first need: `[books]` must check `[identity]`, an app's role service in the channel as Otto's identity service is, and have that check hold on every replica.
+Within one service, an op reads and writes in one transaction at its place in the shared order, and a late op that changes what it read re-runs it ([architecture.md](../../docs/architecture.md#a-late-op-is-tried-in-place-first)). Across services in a channel, writes are consistent: a call follows the op that made it, its cause ([architecture.md](../../docs/architecture.md#causes)). Reads are not. Today a GET one service makes of another inside a write is answered from the other service's current snapshot on the author's device, recorded as a `call` effect, and replayed from that record on every other replica, so every replica agrees on an answer that may be stale or forged. Access control is the first need: `[books]` must check `[identity]`, an app's role service in the channel as Otto's identity service is, and have that check hold on every replica.
 
 ## The design
 
@@ -18,7 +18,7 @@ A service chooses, call by call, between two ways of calling another service in 
 - **The service read is never held back.** When `[identity]` is already ahead of the reader's place, each row is read as of that place, rebuilt from the changesets of `[identity]`'s later ops, without pausing `[identity]` ([Reading the past](#reading-the-past)).
 - **Reads by id only.** A statement that reads a whole table of another service is refused, because it cannot be read as of a place row by row. Whether a statement reads one row is found at run time, as for every read: the SQLite authorizer reports its tables, and [lookup.rs](../../crates/core/src/sql/lookup.rs) narrows it to one row when the query planner confirms a search by whole primary key. The verdict is the same on every replica running the same version.
 - **An earlier op re-runs only its readers.** Any op `[identity]` applies at a place before a reader that already read a row it writes re-runs that reader, and nothing else, whether or not the op is late within `[identity]`; `[identity]` itself rewinds as it does today.
-- **No deadlock.** A service calls only the services it declares, and a channel's services and what they call form a graph with no cycle, so no reader ever waits, through any chain of calls or reads, on itself ([channels.md](../../docs/channels.md#calls-between-services)).
+- **No deadlock.** A service calls only the services it declares, and a channel's services and what they call form a graph with no cycle, so no reader ever waits, through any chain of calls or reads, on itself ([architecture.md](../../docs/architecture.md#calls-between-services)).
 - **Writes keep their cause.** A write made through `callsync` is bound to the op that made it and follows it, as calls within a channel do today.
 
 ### `call`: an effect, made once
@@ -43,7 +43,7 @@ The time window of [old ops](old-ops.md) bounds everything: past it no rewind re
 
 ### Each row's history is in order, though the whole database's is not
 
-A store commits ops in the order this device applied them, not in their places in the shared order. A late op that touches nothing a later op read or wrote is applied in place, on top of current state, with no rewind ([replication.md](../../docs/replication.md#a-late-op-is-tried-in-place-first)). The database then holds a mix that never existed at any one place.
+A store commits ops in the order this device applied them, not in their places in the shared order. A late op that touches nothing a later op read or wrote is applied in place, on top of current state, with no rewind ([architecture.md](../../docs/architecture.md#a-late-op-is-tried-in-place-first)). The database then holds a mix that never existed at any one place.
 
 Three people are enough to show it, and fewer are not: the reader has to read two different rows, each changed by a different op on the other side of it.
 
