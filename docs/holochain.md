@@ -19,6 +19,8 @@ CarbonDB runs a service's handler against the state at the op's place in the sha
 
 Rules over current shared state, such as a name claimed once, cannot be kept without an order or coordination: this is known as invariant confluence (Bailis et al., *Coordination Avoidance in Database Systems*, 2014). Holochain gives them up to keep every check timeless. CarbonDB keeps them, and pays with rewinds.
 
+The design is Bayou's (Terry et al., *Managing Update Conflicts in Bayou*, 1995): replicas apply writes tentatively in one shared order and redo them when an earlier write arrives. Bayou made the order final through a primary server; CarbonDB has none, and is to make it final through a window that every replica applies alike, from the log ([old ops](../stories/backlog/old-ops.md)).
+
 A Holochain post made while its author's bookkeeper role was being revoked elsewhere stays valid, since the author had not seen the revocation. In CarbonDB the post is refused if the revocation sorts before it, even when the revocation arrives later ([architecture.md](architecture.md#consistent-reads)).
 
 ## Programming model
@@ -39,7 +41,7 @@ The surprise in CarbonDB is that a result can change after the fact: an op appli
 | A late op on busy rows | validated once | re-runs every later op that used those rows |
 
 - **Steady state favors CarbonDB.** An op is one SQLite transaction on each device. A Holochain action is published to the nodes responsible for it, which validate it and send receipts; the author waits for five per DHT operation by default.
-- **Late ops favor Holochain.** Its cost per action never depends on arrival order. In CarbonDB, late ops logged together cost one rewind from the earliest of them, and only ops that read or wrote a row the late op changed are undone; a late op that touches nothing later ops used applies in place ([architecture.md](architecture.md#a-late-op-is-tried-in-place-first)). The worst case is an old op on rows every later op read.
+- **Late ops favor Holochain.** Its cost per action never depends on arrival order. In CarbonDB, late ops logged together cost one rewind from the earliest of them, and only ops that read or wrote a row the late op changed are undone; a late op that touches nothing later ops used applies in place ([architecture.md](architecture.md#a-late-op-is-tried-in-place-first)). The worst case is an old op on rows every later op read. A member who sends old ops one at a time, each after the last has been applied, makes every replica rewind once for each.
 - **Reads favor CarbonDB as history grows.** A Holochain query over a busy link base returns more with every link added; a CarbonDB table holds only current rows.
 
 ## What each device keeps
@@ -50,8 +52,10 @@ A channel is CarbonDB's unit: every member's device keeps all of it, suited to g
 
 ## Time and trust
 
-Both take an action's time from its author. Holochain checks it against the author's previous action. CarbonDB refuses an op dated too far ahead of the receiver's clock, but checks nothing against the author's previous op, so a member can date an op back to move ahead of another; the shared order follows that date.
+Both take an action's time from its author. Holochain checks it against the author's previous action. CarbonDB refuses an op dated too far ahead of the receiver's clock, but checks nothing against the author's previous op, so a member can date an op back to move ahead of another; the shared order follows that date. Refusing an op dated before its author's previous op is in the [backlog](../stories/backlog/backdated-ops.md).
+
+CarbonDB sets no budget on how many old ops an author may send or how much rewinding they cause. Any budget that refuses ops would have to be counted from the log alone: replicas that saw ops arrive in different orders would otherwise refuse different ops and diverge. Delaying an op is always safe, since delay never changes what replicas converge to, but refusing is not. A member who abuses old ops is removed by a manager of the channel, and their ops past the cutoff are refused on every replica ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)).
 
 ## How long a device may stay away
 
-Holochain needs no limit: a late valid action is accepted whenever it arrives. CarbonDB needs one. Without it, an op from long ago makes every device rewind back to it, and every device must keep the history needed to read at its place. What that limit is, and what happens to ops beyond it, is not decided yet.
+Holochain needs no limit: a late valid action is accepted whenever it arrives. CarbonDB needs one. Without it, an op from long ago makes every device rewind back to it, and every device must keep the history needed to read at its place. A window, 48 hours by default, and horizons that every replica applies alike are planned but not built ([old ops](../stories/backlog/old-ops.md#one-horizon)): past the window, a device's uncovered ops are refused on every replica, and each device prunes the history below a horizon while keeping its tables.

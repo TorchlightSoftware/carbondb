@@ -17,26 +17,21 @@ CarbonDB is an experiment in creating a general purpose framework for applicatio
 
 ## Principles
 
-- **Local first.** Applications read and write local data; synchronization happens inside the core.
+- **Local first.** Applications read and write to local SQLite; peer synchronization happens inside CarbonDB.
 - **Consent.** Data is shared only with the people and devices a user chooses, and the user approves access, updates and transfers. Keys stay behind a boundary that asks before signing.
 - **No owner, no single source of truth.** Shared data is the merge of signed logs from each writer, converging by the same rules on every device.
-- **Blind infrastructure.** Always-on relays keep conversations available, but hold only ciphertext: they may store and serve data, never read or write it.
-- **Data-centric apps.** An app is a layer for interpreting and changing data, not a silo that owns it. Personal data such as passwords and notes lives in the same core.
-- **Portable services.** Primitives such as RPC and access control are designed so that existing business services can port to this architecture.
+- **Blind infrastructure.** Applications are E2E encrypted: untrusted cloud infrastructure serves as blind relays.
+- **Portable services.** The framework was designed to be maximally compatible with REST and SQL, to ease transition and provide a familiar paradigm.
 
 ## Status
 
-**Start with [docs/architecture.md](docs/architecture.md):** how channels, services and their replicas fit together, and what `call` and `callsync` guarantee.
+**See [docs/architecture.md](docs/architecture.md):** for an overview of current architecture.  This should be considered draft phase: currently considering whether the API ergonomics are correct, and whether the state synchronization and database guarantees are correct.
 
-Each service runs in a channel, with its own SQLite file, beside the channel's one op log; services call each other by message, through `call`, or through `callsync`, which binds a write to the op that made it and answers a read as of that op's place. Ops apply in one shared order on every replica, a late op rewinds only what it must, and what a service does outside its own tables (an effect) is made once and replayed after ([docs/architecture.md](docs/architecture.md)). The core syncs each channel's ops between devices over p2panda, or runs single-node with `mode = "none"` ([docs/sync.md](docs/sync.md)). Every service runs as a WebAssembly component on the core's WASM host, whatever language it was written in ([docs/wasm-services.md](docs/wasm-services.md)). The builtin calls are in [docs/services.md](docs/services.md), and the design still to build in [stories/](stories/README.md).
-
-This should be considered a first draft that shows you what the API surface looks like, and what it looks like to build an app on top of CarbonDB.
-
-**What a service looks like**:
+### What a CarbonDB service looks like
 
 - a package: a WebAssembly component carrying its `service.toml`, built from Rust or JavaScript
 - a `setup` that sets up its tables
-- handlers keyed by [service key](https://www.npmjs.com/package/@tlsft/service-key), meant to be close to REST but decoupled from the transport layer
+- handlers keyed by [service key](https://www.npmjs.com/package/@tlsft/service-key): close to REST but decoupled from the transport layer
 - handlers perform SQLite queries and return JSON
 
 Example service call from [packages/services/chat/src/index.js](packages/services/chat/src/index.js#L43-L51):
@@ -53,7 +48,9 @@ Example service call from [packages/services/chat/src/index.js](packages/service
 },
 ```
 
-**What app code looks like:** load CarbonDB, register the services, and reach a channel through refs, creating it on the first start. From [packages/services/chat/test/chat.test.js](packages/services/chat/test/chat.test.js#L20-L35), where `component` is [chat]'s package:
+### What app code looks like:
+
+From [packages/services/chat/test/chat.test.js](packages/services/chat/test/chat.test.js#L20-L35):
 
 ```js
 async function start(config) {
@@ -76,7 +73,8 @@ async function start(config) {
 
 The app then calls the channel's service, `lobby.call('POST [chat]/messages', {text: 'hello'})`, and watches it, `lobby.watch('GET [chat]/messages', render)`.
 
-**Built on single-node:**
+### Features on single-node:
+
  - create cryptographic identities KeyBase style, each founded with its first device; more devices join over p2panda (below)
  - secret keys stay on device and are never transmitted over the network
  - an identity's own channel, shared only by its devices, and its "personal channel" for apps and data
@@ -90,15 +88,15 @@ The app then calls the channel's service, `lobby.call('POST [chat]/messages', {t
 
 The interface is in [packages/carbondb/README.md](packages/carbondb/README.md); how it works, in [docs/](docs/).
 
-**Built over p2panda:**
+### Features using p2panda:
+
  - each identity runs a p2panda node on its device key; each channel is a p2panda space, and its ops travel with their recorded effects
  - each identity publishes the devices that act for it in its list, a signed p2panda stream anyone who knows the identity can read, like a Keybase sigchain: its id is the identity's, and each device is listed by one already listed
  - a second device joins an identity by a code: it asks and a device already in scans its code to welcome it, or a device already in invites it; then it loads the identity's channels and services and syncs them
  - an identity joins another's channel the same two ways, by invitation or by request; a manager's device adds each member's devices as their list names them, new ones included
  - every received op is checked before it is logged, its device against its identity's list; what fails is kept as evidence and never applied
 
-**Next:**
-    - fetching packages from peers and the assignment policy ([stories/p2panda-sync.md](stories/p2panda-sync.md)).
+### Development
 
 `npm test` runs everything: the Rust tests, a native build, the JS services built into components, and the JS and end-to-end tests. It needs Rust and Node 22. After changing a builtin service or ServiceBindings, `scripts/build-components` rebuilds the committed components; it needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
 

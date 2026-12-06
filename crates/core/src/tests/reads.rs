@@ -7,21 +7,33 @@
 //! (docs/architecture.md).
 
 use super::*;
-use crate::testing::{hung, register_script};
+use crate::testing::{hung, register_script_making};
 
 // A room running `[roles]`, `[ledger]`, which reads it, and `[books]`, which
-// reads both, beside `[notes]`.
+// reads both and posts to `[jots]`, beside `[notes]`.
 fn books_and_roles() -> (tempfile::TempDir, Rc<crate::Carbon>, Rc<crate::ServiceStore>, Rc<crate::ServiceStore>) {
+  let (directory, carbon, _identity, roles, books) = books_making(&[]);
+  (directory, carbon, roles, books)
+}
+
+// The same room, and alice, who made it, where `[books]` makes the effects
+// named in `always` again on every run, so counting what they made counts its runs.
+fn books_making(always: &[&str]) -> (tempfile::TempDir, Rc<crate::Carbon>, crate::Identity, Rc<crate::ServiceStore>, Rc<crate::ServiceStore>) {
   let (directory, carbon) = carbon();
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
-  let calls: [(&str, &[&str]); 3] = [("roles", &[]), ("ledger", &["roles"]), ("books", &["roles", "ledger"])];
-  for (name, calls) in calls {
-    register_script(&carbon, name, calls);
+  let services: [(&str, &[&str], &[&str]); 4] = [("jots", &[], &[]), ("roles", &[], &[]), ("ledger", &["roles"], &[]), ("books", &["roles", "ledger", "jots"], always)];
+  for (name, calls, always) in services {
+    register_script_making(&carbon, name, calls, always);
     on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": name})).unwrap();
   }
   let (roles, books) = (service(&carbon, &room, "roles"), service(&carbon, &room, "books"));
-  (directory, carbon, roles, books)
+  (directory, carbon, identity, roles, books)
+}
+
+// What `[jots]` holds: one note for each post a run of `[books]` made.
+fn jotted(carbon: &Rc<crate::Carbon>, books: &crate::ServiceStore) -> Value {
+  texts(&service(carbon, &books.channel.id, "jots").store().reader().unwrap()).unwrap()
 }
 
 // Give someone a role in `[roles]`: their row, keyed by their name.
@@ -71,6 +83,61 @@ fn a_read_of_two_rows_finds_each_as_it_stood_at_the_readers_place_though_no_comm
   arrives(&carbon, &roles, role("bob", "member"), 20);
   assert_eq!(outcomes(&roles), vec![Ok(()), Ok(()), Ok(())]);
   assert_eq!(outcomes(&books), vec![Ok(())], "the invitation runs again as of its place, and goes through");
+}
+
+// Martha holds no role, and her device, modified, sends an entry whose log
+// row records `[roles]` answering that she is the bookkeeper. Through `call`,
+// every replica replays the recorded answer and applies it; through
+// `callsync`, each reads `[roles]` itself and refuses it, consulting nothing
+// her device recorded.
+#[test]
+fn a_forged_answer_recorded_on_an_op_stands_through_call_and_is_never_consulted_through_callsync() {
+  let cases = [("call", vec![Ok(())]), ("callsync", vec![Err(409)])];
+  for (binding, expected) in cases {
+    let (_directory, carbon, _roles, books) = books_and_roles();
+    let ask = json!({"do": [{"get": "martha"}]});
+    let forged = crate::ops::effects::Made { name: "call".into(), input: json!({"key": "GET [roles]/run", "input": ask}), output: Ok(json!(["bookkeeper"])) };
+    arrives_recording(&carbon, &books, json!([{binding: "GET [roles]/run", "input": ask, "expect": ["bookkeeper"]}, {"insert": "entry"}]), 10, Some(vec![forged]));
+    assert_eq!(outcomes(&books), expected, "{binding}");
+  }
+}
+
+// Dave changes Sarah's role while Ann, Bob and Sarah post in `[books]`, each
+// post reading its author's role row; his change sorts before posts already
+// applied. Only Sarah's post read her row, so only it runs again.
+#[test]
+fn a_role_change_runs_again_only_the_posts_that_read_its_row() {
+  let (_directory, carbon, _identity, roles, books) = books_making(&["call"]);
+  let post = |who: &str| json!([{"callsync": "GET [roles]/run", "input": {"do": [{"get": who}]}}, {"call": "POST [jots]/run", "input": {"do": [{"insert": who}]}}]);
+  for (time, who) in [(1, "ann"), (2, "bob"), (3, "sarah")] {
+    arrives(&carbon, &roles, role(who, "bookkeeper"), time);
+    arrives(&carbon, &books, post(who), 10 + time);
+  }
+  assert_eq!(jotted(&carbon, &books), json!(["ann", "bob", "sarah"]));
+  arrives(&carbon, &roles, role("sarah", "none"), 5);
+  assert_eq!(jotted(&carbon, &books), json!(["ann", "bob", "sarah", "sarah"]), "Sarah's post ran again, and no other");
+}
+
+// A late revocation refuses Sarah's payment, which undoes the ledger row its
+// `callsync` write made; a check that read that row runs again, while one
+// that read another ledger row, and so changed nothing, does not.
+#[test]
+fn a_rewind_cascades_through_a_cause_and_a_read_and_stops_where_nothing_it_read_changed() {
+  let (_directory, carbon, identity, roles, books) = books_making(&["call"]);
+  let ledger = service(&carbon, &books.channel.id, "ledger");
+  arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
+  arrives(&carbon, &ledger, json!([{"set": ["rent", "paid"]}]), 2);
+  let jot = |text: &str| json!({"call": "POST [jots]/run", "input": {"do": [{"insert": text}]}});
+  let check = |row: &str| json!([{"callsync": "GET [ledger]/run", "input": {"do": [{"get": row}]}}, jot(row)]);
+  let pay = json!([{"callsync": "GET [roles]/run", "input": {"do": [{"get": "sarah"}]}, "expect": ["bookkeeper"]}, {"callsync": "POST [ledger]/run", "input": {"do": [{"set": ["wages", "paid"]}]}}, jot("pay")]);
+  for script in [pay, check("wages"), check("rent")] {
+    on(&carbon, &books.channel.id, &identity, "POST [books]/run", json!({"do": script})).unwrap();
+  }
+  assert_eq!(jotted(&carbon, &books), json!(["pay", "rent", "wages"]));
+  arrives(&carbon, &roles, role("sarah", "none"), 5);
+  assert_eq!(outcomes(&books), vec![Err(409), Ok(()), Ok(())], "the payment is refused at its place");
+  assert_eq!(texts(&ledger.store().reader().unwrap()).unwrap(), json!(["paid"]), "and the wages row it wrote is undone with it");
+  assert_eq!(jotted(&carbon, &books), json!(["pay", "rent", "wages", "wages"]), "the check of the wages row ran again, and the check of rent did not");
 }
 
 #[test]

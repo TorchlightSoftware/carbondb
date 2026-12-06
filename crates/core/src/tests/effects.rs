@@ -16,10 +16,7 @@ fn room_with_jots(always: &[&str]) -> (tempfile::TempDir, Rc<crate::Carbon>, cra
 
 // A row arriving from alice's other device, late: before everything here.
 fn late(carbon: &Rc<crate::Carbon>, space: &crate::ServiceStore, script: Value, effects: Option<Vec<Made>>) {
-  let call = crate::Call::from_key(&format!("POST [{}]/run", space.runs.name)).unwrap();
-  let actor = Actor { identity: Some("alice".into()), device: Some("laptop".into()) };
-  let op = crate::ops::op::stamp(&actor, &call, &json!({"do": script}), &carbon.services().version(&space.runs.package), 1);
-  carbon.receive_in(&carbon.opened(&space.id).unwrap(), oplog::LogRow { op, effects, cause: None, seq: None }).unwrap();
+  arrives_recording(carbon, space, script, 1, effects);
 }
 
 #[test]

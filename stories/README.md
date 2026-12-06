@@ -127,6 +127,7 @@ What a person can do on a single device is built, and explained in [docs/](../do
 - [An app developer registers a service by its package or crate name](backlog/package-names.md)
 - [An identity can replace the default assignment policy](backlog/assignment-policy-override.md)
 - [An iOS user runs the app's shipped services at native speed](backlog/ios-ahead-of-time-packages.md)
+- [An op dated before its author's previous op is refused](backlog/backdated-ops.md)
 - [Anyone can verify an identity's devices and public proofs](backlog/public-identity-proofs.md)
 - [CarbonDB gets a security and privacy review after the prototype](backlog/security-review.md)
 - [Devices count an op's quota the same across CarbonDB releases](backlog/runtime-upgrades.md)

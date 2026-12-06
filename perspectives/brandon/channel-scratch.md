@@ -1057,5 +1057,294 @@ Can you update the agenda and the consistent-channel-reads.md doc?
 Yes.
 
 
+---
+
+    My suggestion: on the reader connection, put the rebuilt rows in a temp table with the same name. SQLite looks in the temp schema first for unqualified table names, so the handler's SQL runs unchanged against the past rows. This is unproven
+
+No, building temp tables isn't going to be performant, and I suspect will result in a lot of bugs and inconsistencies.  We need to rely on the primitives that are being offered from SQLite and its extensions.
+
+Remind me, what are the two extensions we're using to get the observable read state, and the observable change set?  Does the read state extension give us what we need to implement this?  It's a bridge from one SQLite instance to another, so I would understand if not...
+
+Could you take one of our example cases and draw a mermaid diagram (a tree) of SQLite read state/change sets, and then the references that we are "pinning" from a CarbonDB perspective to build up our cross-instance state integrity?
+
+What's a good example?  Maybe: "3. An invitation names a member who was removed concurrently".  Are you able to illustrate your point within that example?
+
+Something like:
+
+         POST [chat]/invitations
+                    |
+                CarbonDB
+                    |
+ (whatever reference tree is required here)
+                  /   \
+            [chat]   [identity]
+             / | \     / | \
+ (whatever SQLite Tables, reads, writes)
+
+    2. Does time spent waiting on another service count against the reader's timeout?
+
+I would say YES with callsync and NO with call.  Call should probably have its own independent default timeout setting though.
+
+---
+
+    The primitive: WAL snapshots
+    - A snapshot opens a read transaction at an earlier commit. The callee's GET handler runs its own SQL unchanged, with the same read sets.
+    - Because a snapshot gives the whole past state, this also removes the column-by-column rebuild problem from last time.
+
+    What snapshots need from us:
+    - A compile flag. The bundled SQLite compiles snapshots out. Adding -DSQLITE_ENABLE_SNAPSHOT through LIBSQLITE3_FLAGS turns them on; I checked that libsqlite3-sys 0.37 reads that variable. rusqlite has no safe wrapper, so we'd need a small unsafe FFI module.
+    - Holding back checkpoints. A checkpoint can make a snapshot unusable. Keeping an open read transaction at the oldest pinned commit stops checkpoints from passing it. The cost is WAL growth: a reader that is a week behind keeps a week of WAL.
+    - Dropping pins on rewind. When the callee rewinds, its later commits are replaced, so pins on them must go.
+    - Unproven: restarts. I haven't confirmed that a snapshot survives a process restart (sqlite3_snapshot_recover).
+
+1) it sounds like there's some overlap between WAL and our Oplog, conceptually
+2) but they store different kinds of data... Oplog is used to sync between peers, WAL will be used to sync between services on the same peer
+3) the mechanics of WAL with checkpoints and pins... maybe we need to be replicating those in terms of our own oplog?
+4) I think that would give us control over the window of time that we are retaining the log, and after that window closes we would prune ops that are no longer useful for constructing the current state?
+
+---
+
+    I'd split it: CarbonDB's log should decide which past states stay readable and for how long, but SQLite's WAL should still do the reading.
+
+Fair.
+
+    1-2. there are three logs, not two:
+    - The channel oplog holds ops in the shared order, one log per channel, shared with peers. It records what was meant to happen.
+    - carbon_result changesets hold row-level undo records, one store per service, kept only on this device. They are already our own logical WAL: rewinds invert them.
+    - The SQLite WAL holds pages, per store file, in the order they were committed, kept only on this device. It is the only one SQLite can read from.
+
+    3. Copy the WAL's mechanics, no; own its policy, yes.
+    - Our logs hold ops and rows, not pages. SQLite can't run a handler's SQL against them, so reading the past from them means rebuilding state.
+    - What we can own is the policy. Turn SQLite's automatic checkpoints off. CarbonDB then decides which places stay pinned and checkpoints up to the oldest pin.
+
+Yes.
+
+    4. Yes: one horizon for everything, and the window for it already exists.
+    - stories/backlog/old-ops.md:38 already defines a time window. A device offline longer than it starts over instead of merging, and the window bounds how far back a rewind can reach.
+    - If no rewind can reach before the window, no reader can need a state from before it either. So that one window can bound rewinds, oplog pruning, and how much WAL is kept for pins.
+    - That also limits WAL growth to the window, not to how far behind a reader is.
+
+Yes.
+
+---
+
+I agree with everything you said in response to 1-4.
+
+    what to do when a pinned commit contains a later-placed op that wrote a row the reader read
+
+1) what's a pinned commit?
+2) what's a "later-placed op"
+3) wrote a row the reader read: is a tongue twister but I think I know what you mean
+
+I think you're talking about an old op that was received from a peer that was offline, that requires you to rewind and take those changes into account for some other ops that were dependent upon it.  I get that.  But there's some nuance here that's lost on me.
+
+---
+
+    each row's history is in the right order, even though the whole database's isn't
+
+Yes.  Can you record this, and your responses to 1-4 earlier, within consistent-channel-reads.md?
+
+Also, can you update your mermaid diagram from earlier?
+
+1) The tags are too long, expanding the diagram to about 3x my screen width.
+2) Obsidian won't let me scroll horizontally, so I can't view most of it at all.
+3) There's too much detail present that's not helping me understand the main point, and it's too much in algebraic terms rather than the data values that we're talking about.
+
+---
+
+    Is it acceptable that the statements of one callsync GET each read at a different commit, as long as each row is right as of the caller's place?
+
+Yes.  Sorry I didn't answer that last round.
+
+Your diagram went from too much detail to not accomplishing the original goal at all.  I was asking for:
+
+         POST [chat]/invitations
+                    |
+                CarbonDB
+                    |
+ (whatever reference tree is required here)
+                  /   \
+            [chat]   [identity]
+             / | \     / | \
+ (whatever SQLite Tables, reads, writes)
+
+---
+
+Erin's write set: carol
+nothing shared
+bob: gone
+snapshot without Dave's op
+
+These things don't mean anything to me.  It's just a bunch of gibberish with no context.
+
+Why don't you take my suggested graph:
 
 
+         POST [chat]/invitations
+                    |
+                CarbonDB
+                    |
+ (whatever reference tree is required here)
+                  /   \
+            [chat]   [identity]
+             / | \     / | \
+ (whatever SQLite Tables, reads, writes)
+
+And print that out as separate paragraphs first.  Just discuss with me, don't modify the document any further.
+
+---
+
+You have too many actors here:  Erin, Carol, Ann, Bob.  That doesn't sound like a minimal reproduction of a salient point.  Erin wasn't a part of the original example that I asked you to work from.  Are 4 actors necessary?  Are 3 actors necessary?  Can you do it with 2?
+
+---
+
+Ok, that's understandable, if convoluted.  Were we talking about this because this is a failure scenario the current design doesn't deal with?
+
+---
+
+
+
+Ok, update the document with that text.  Then I'd like you to split the visuals into two diagrams.  The first diagram will look like the sequenceDiagram in docs/p2panda-impl.md and will describe the timing and setup.  The second diagram will describe the state on a single node (pick what you think would be the most interesting perspective: ) as the out of order op is being applied.  Do your best to balance 
+
+---
+
+    It leaves SQLite's automatic checkpoints on and checkpoints when the last connection closes, so as built, stores would lose their snapshots.
+
+Does that mean the approach won't work, or just that you would need to configure it without automatic checkpoints for our use?
+
+    To build the old-ops window, first decide how it is measured
+
+I'm wanting a default window of 2 days (48 hours).  The question that you're asking pertains to the different clocks on peers though.  Is there a well known way of resolving this for CRDTs?
+
+---
+
+    The WAL grows until CarbonDB checkpoints
+
+We should make adjusting this available to a manager on the channel as an Op.
+
+    - Every connection to a store file should get the close setting.  A unit test can confirm this.
+
+Write the unit test.
+
+    CarbonDB's clock already limits how far apart replicas can be.
+
+Is that a temporary rejection?  E.g. if the clock is out of sync the peer can just restamp and retry?
+
+    Causal stability
+
+Ok, so you're saying you can prune ops that everyone has seen.  I don't see how that answers a question about what clock to use?
+
+    A grace period
+
+Mmm... "away" from what?  You have to have a sense of a quorum, don't you?  Could we say that ops over a certain age (T-MAXCLOCK_LIMIT) must be accepted by a quorum to be within T?  Let's say we have 5 nodes: A, B, C, D, E.  An op comes in right at the edge and nodes CDE accept it, but nodes AB say it's within the window.  AB both trigger quorum.  C is online and accepts the op.  Even though DE are offline, the op is now accepted with quorum proof attached.
+
+---
+
+    A peer whose clock runs a day fast has its ops wait a day on every receiver.
+
+Interesting.  What happens to a peer with a slow clock?
+
+    A device can judge its own absence by its own clock.
+
+What if I have two devices on my LAN and the internet goes out?  You need a quorum.
+
+    Gaps in the quorum proposal:
+    1. In your example C first said one thing and then voted the other way.
+
+No.  C first blanket accepted the op as coming before the quorum window (but didn't communicate anything).  Then when it was asked in quorum it said "yes, I accept this".  You only need quorum during the indeterminate state, within the potential offset of member clocks.
+
+    blanket refusal | quorum +/- offset | blanket accept
+
+    2. A quorum of which members?
+
+You need some measure of "regularly online".  Let's say for instance Bob's identity has 3 devices that are technically enrolled, but we've never seen online since the dawn of his employment, then those don't count.  Or if Joe and Ken are regularly offline in canyons and tunnels, you might not want to consider them part of the quorum.
+
+    3. Two-device channels can't reach a majority while one device is offline. A laptop and phone channel is common.
+
+Indeed.
+
+    4. A returning device may have pruned the history it needs.
+
+1) don't prune things that are younger than T+OFFSET
+2) maybe don't prune if you haven't connected to quorum
+
+    5. Cost: this means signed votes and a voting protocol over p2panda, used only for ops near the edge.
+
+Yes.  I also think we should be reticent to build something really complex which will only be used in narrow circumstances.
+
+Another approach: nominate a time server.  But the tricky thing is, you don't want to pick someone who's offline, and you don't want it to be nondeterministic, and you don't want to make a central server once again the gatekeeper.
+
+Any other ideas?  How does yjs solve this?
+
+---
+
+    That works because merging an op is cheap and commutative. CarbonDB can't copy this, because a rewind re-runs handlers over all the history it keeps.
+
+How does Holochain compare to this?  Are their ops "cheap and commutative" or more of the CarbonDB style?  How do they handle late ops?
+
+    My proposal: a horizon op, the "time server" without a gatekeeper.
+    any manager can publish one.
+
+Shouldn't the horizon op just need 1 target op from each member, to set where the cutoff is?  Because then you're defining time in terms of how it was witnessed by each member.
+
+And can you create a deterministic schedule by which different managers publish the horizon op?
+
+---
+
+    Holochain works like Yjs, not like CarbonDB. It never rewinds and never refuses late data.
+
+Start a topic "How does this compare to Holochain?" and record what you've uncovered there.
+
+Holochain sounds very different in this regard... I think this is part of why zomes and DNA were confusing to me.  It's forcing you to define your app in a way that doesn't map over any prior notion of a database.
+
+It sounds like we may have some disadvantages in terms of performance, but advantages in terms of familiar programming model.  What other responses do you think programmers encountering the two models might have?  What might someone coming from Holochain criticize, and what could we learn from that?  Put all this in the same topic.
+
+1) I think in the network split, we're just chopping off ops that *either* horizon op disagrees with, right?  That seems fine to me.
+2) Maybe devices have some internal algorithm that establishes a trend line... total devices in channel, min devices, max devices, avg...
+3) they shoot out a horizon if no one else has and they are relatively "connected"
+
+Would that make sense?  I don't know that it would even need to be a "manager".  Manager sets the policy, but anyone could act on it.
+
+---
+
+    Forced rewinds: a member can make every replica redo work by publishing old ops
+
+They could also "trickle" those ops in to be abusive.
+
+What if there was something more like a budget for old ops which every peer has?  So if they exceed their budget, whatever remaining changes they have get rejected?
+
+---
+
+    When a late op needs a snapshot that's gone, the device replays the channel from its log
+
+I'm not sure what that means.  Does that mean rebuild the whole state from ops?
+
+    The evidence in the code:
+    - Rewinds don't need the WAL.
+
+Oh god, we've been having this whole conversation with the assumption that the WAL is the source of truth?  That's definitely wrong, but I think we need to get clearer on where the boundary of areas of responsibility is.
+
+    - Nothing prunes the op log.
+
+Well, we're talking about pruning the op log.  And I think we can do that and still be able to rewind to any point within it.
+
+    Why local clocks are then fine: each device's window only decides when that device has to pay for a replay. It never decides what any replica ends up with. So clock offset, arrival delay, LAN splits and the choice of publisher all stop mattering for this work.
+
+Ok.
+
+    What this work would keep:
+    - Snapshots are kept for 48 hours by the device's own clock.
+    - A manager can change the 48 hours by an op.
+
+To be clear: I am talking about a default policy of "if you're offline more than 2 days, your data is refused".  You're making it sound like the WAL is an optimization that we can reach consistency without... is that true?
+
+    Question: should I narrow "CarbonDB should own checkpoints, bounded by one horizon" to the local window plus replay, and move the horizon work into stories/backlog/old-ops.md?
+
+I would be fine splitting it off into a separate topic.
+
+But I think we're talking about storing 3 copies of all data:
+- the oplog
+- the WAL
+- SQLite tables
+
+It seems important that we establish time windows for the pruning of that data.

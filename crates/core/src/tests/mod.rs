@@ -29,10 +29,16 @@ fn outcomes(space: &crate::ServiceStore) -> Vec<Result<(), u16>> {
 
 // A row from alice's other device, at a time of its own, received here.
 fn arrives(carbon: &Rc<crate::Carbon>, space: &crate::ServiceStore, script: Value, time: u64) {
+  arrives_recording(carbon, space, script, time, None);
+}
+
+// The same row, carrying the outputs of the effects its first run made there,
+// as its log row records them, true or forged.
+fn arrives_recording(carbon: &Rc<crate::Carbon>, space: &crate::ServiceStore, script: Value, time: u64, effects: Option<Vec<crate::ops::effects::Made>>) {
   let call = crate::Call::from_key(&format!("POST [{}]/run", space.runs.name)).unwrap();
   let actor = Actor { identity: Some("alice".into()), device: Some("laptop".into()) };
   let op = crate::ops::op::stamp(&actor, &call, &json!({"do": script}), &carbon.services().version(&space.runs.package), time);
-  carbon.receive_in(&carbon.opened(&space.id).unwrap(), oplog::LogRow::new(op)).unwrap();
+  carbon.receive_in(&carbon.opened(&space.id).unwrap(), oplog::LogRow { op, effects, cause: None, seq: None }).unwrap();
 }
 
 mod transactions;

@@ -19,3 +19,7 @@ Is this already documented somewhere?  I propose to document it in docs/crypto.m
 Can you discuss gaps between our notion of identity, devices, channels and membership, and p2panda's notion of devices, spaces, groups, and membership?  What does this reveal?  Are there opportunities to more closely embrace p2panda and eliminate complexity on our end?  Is there justification for us requesting changes upstream to p2panda that would make our implementation more seamless without digressing too far from their stated architectural goals?
 
 Is this already documented somewhere?  I propose to document it in docs/p2panda-gaps.md.
+
+---
+
+

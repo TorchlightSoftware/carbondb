@@ -42,6 +42,8 @@ When a `[@carbon]` op creating a channel or a service fails, the core deletes th
 
 A call to the same service runs inside the op, under a savepoint. A call to another service the channel names takes one of two bindings, `call` or `callsync`, whose guarantees the table [in brief](#in-brief) sums up: `call` makes the `call` effect ([effects are made once](#effects-are-made-once)); a `callsync` write is bound to its cause ([causes](#causes)), and a `callsync` read answers as of the op's place ([consistent reads](#consistent-reads)).
 
+Through `call`, every replica replays the answer the op's first run recorded, so replicas agree, but on an answer that may be stale, such as a role revoked on an offline device that still lets a write stand, or made up by a modified device, and nothing checks it again: only an audit finds it. A rule that guards a write, such as a role, a membership or an amount, reads through `callsync`: each replica reads the row itself as of the op's place, and the op runs again when that row changes.
+
 A service may wait on a service it calls: on the answer through `call`, or, through `callsync`, for it to catch up. So that no wait ever comes back around to the service waiting:
 
 - **A service declares the services it calls,** reads and writes alike, in its `service.toml`: `calls = ["roles", "ledger"]`, by the names a channel gives them, which are the names its calls use. A call to any other is refused with a 400, the same on every device, since an op runs only with its own service's version. A service calls itself, inside its own op, without declaring it; `[@carbon]`, the core, calls and is called without, since it calls only the builtins and the stores it creates.
@@ -188,6 +190,7 @@ A read one service makes of another in its channel through `callsync`, inside an
 - **Only the reader waits.** The read waits until the service it reads has applied every op it holds before the reader's place. A service that reads no other never waits. A reader of a stopped service stops too, its op still pending, and resumes with it ([lifecycle.md](lifecycle.md#states)); the wait itself counts against no quota. No wait comes back around: a service calls only the services its `service.toml` declares, and a channel's services and what they call form a graph with no cycle ([calls between services](#calls-between-services)), so the service read never waits, in turn, on the reader.
 - **Read again when it changes.** The rows a read read are kept in the channel's log file, in a table of their own beside the op log (`carbon_read`), with the store read and the reader's op, place and store. Each is written as the read ends, whatever the store read is doing, so a crash never loses one; a reader later refused or undone leaves its record behind, costing a re-run at most. When an op placed before the reader is applied there, or undone, and changes one of those rows, the reader is taken up again in its own store, as a call is when its cause changes, and reads again as of its place.
 - **Nested.** A `callsync` read made inside a `callsync` read is as of the first reader's place, and kept as read by its op.
+- **A row every op reads re-runs them all.** When every handler reads one row, such as a settings row, a late write to it runs again every op after it that read it, in every service. A service avoids that with versioned rows: a change writes a new row under a new key, and ops name the version they act under, so a new version runs again nothing that named an older one.
 - **The past stays readable as long as the changesets do.** Rewinds keep every op's changeset; nothing prunes them yet.
 
 ## Removing a member, leaving and revoking a device
@@ -243,3 +246,5 @@ A watch re-runs its GET after every commit that wrote a table it read. Undoing o
 - Effects that need peers not built yet: changing the manage list, starting and stopping sync.
 - Effects mediated by the WASM boundary for JS services; today a JS handler reaches effects through `effect` and `call`, and nothing stops it doing more.
 - Pruning old changesets, and a window bounding how far back a rewind reaches (see [old ops](../stories/backlog/old-ops.md)).
+- Consistent reads into sub-channels, whose members may not hold the parent: `callsync` reads stop at the channel's edge.
+- Skipping the re-run of a reader for a change placed close in time before it.
