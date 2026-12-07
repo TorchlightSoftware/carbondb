@@ -320,7 +320,7 @@ mod tests {
   }
 
   fn space() -> (tempfile::TempDir, Rc<ServiceStore>) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let space = Rc::new(ServiceStore::create(&channel(&directory), "s", notes()).unwrap());
     (directory, space)
   }
@@ -349,7 +349,7 @@ mod tests {
 
   #[test]
   fn refuses_a_store_file_migrated_by_newer_code() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let space = ServiceStore::open(&channel(&directory), "s", notes()).unwrap();
     space.store().run("INSERT INTO carbon_migrations (name) VALUES ('store/9999_from_the_future')", &[]).unwrap();
     drop(space);
@@ -358,7 +358,7 @@ mod tests {
 
   #[test]
   fn the_system_store_holds_a_stores_tables_and_the_system_tables_after_them() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let system: &[Migration] = &[("system/0001_things", "CREATE TABLE carbon_system_thing (id TEXT PRIMARY KEY)")];
     let root = ServiceStore::system(&channel(&directory), Store::open(&directory.path().join("system.db")).unwrap(), system, Rc::new(crate::services::carbon::service())).unwrap();
     assert_eq!(applied(root.store()), [names(MIGRATIONS), names(system)].concat());

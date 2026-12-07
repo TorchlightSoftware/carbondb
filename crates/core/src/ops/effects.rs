@@ -39,6 +39,7 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 
+use crate::calls::watch::WatchId;
 use crate::carbon::Carbon;
 use crate::error::{Result, ServiceError, forbidden, timed_out};
 use crate::calls::service_call::ServiceCall;
@@ -84,11 +85,14 @@ impl<'de> Deserialize<'de> for Made {
 
 // The effects of one op's run: on a first run, those asked for so far, each
 // in the slot it took when asked, holding its output once it came back; on a
-// replay, the recorded ones still to hand back.
+// replay, the recorded ones still to hand back. Either way, the watches that
+// the commits its `call` effects made owe a run, which the op's own answer
+// waits for as well.
 #[derive(Debug, Default)]
 pub(crate) struct EffectLog {
   replaying: Option<VecDeque<Made>>,
   made: Vec<Made>,
+  owed: Vec<WatchId>,
 }
 
 // What an effect asked for gets on this run.
@@ -102,7 +106,7 @@ pub(crate) enum Turn {
 impl EffectLog {
   // The log of a run: a replay of the recorded effects, or a first run when none are recorded.
   pub(crate) fn of(recorded: Option<Vec<Made>>) -> EffectLog {
-    EffectLog { replaying: recorded.map(VecDeque::from), made: vec![] }
+    EffectLog { replaying: recorded.map(VecDeque::from), made: vec![], owed: vec![] }
   }
 
   // Whether this run records what it makes, being the op's first.
@@ -132,6 +136,16 @@ impl EffectLog {
   // What the first run made, in the order it was asked for, to write onto its row; none on a replay.
   pub(crate) fn made(&self) -> Option<&[Made]> {
     self.first_run().then_some(self.made.as_slice())
+  }
+
+  // A commit one of its `call` effects made owes these watches a run.
+  pub(crate) fn owe(&mut self, watches: &[WatchId]) {
+    self.owed.extend_from_slice(watches);
+  }
+
+  // The watches the commits its `call` effects made owe a run.
+  pub(crate) fn owed(&self) -> &[WatchId] {
+    &self.owed
   }
 }
 

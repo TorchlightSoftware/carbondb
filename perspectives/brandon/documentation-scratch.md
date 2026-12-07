@@ -42,3 +42,29 @@ Then mark this agenda item as planned.
 2, 3, 4: set aside, don't build
 
 And update the docs/holochain.md document as needed.  Then mark this as planned, and let's talk about the tests.
+
+---
+
+Reviewing docs/architecture.md:
+
+1) the overall document is very verbose and I don't think it's fluently written for a person to be able to quickly understand and navigate it.  Suggest a better overall layout for this.  Your audience is a person who's evaluating CarbonDB and deciding whether they want to build an app on it.  You should give them enough understanding of the underlying architecture to know what they're dealing with, and to evaluate whether it's appropriate for their workload and use case.  Accomplishing this goal is more important than pedantic completeness.  If you want to be pedantic, backload it to the end.
+
+    - **A service declares the services it calls,** reads and writes alike in its `service.toml`: `calls = ["roles", "ledger"]`
+
+2) I know it should apply to `callsync`, but I think not to `call`?
+
+    A channel's services and what they call form a graph with no cycle
+
+3) again, should apply only to `callsync`
+
+    A late op is tried in place first
+    Reading one row by its key
+    Otherwise the service rewinds
+
+4) This is very key information.  It can probably be stated more succinctly, and should have some mention of how callsync extends the same semantics to a tree of ops and applies them in a single transaction.
+
+    Effects are made once
+
+5) Side effects probably deserve their own section in the document.
+
+Removing a member, leaving and revoking a device

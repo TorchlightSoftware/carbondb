@@ -116,7 +116,7 @@ mod tests {
 
   // The changeset of one write to a table declared as given, after a first row.
   fn written(table: &str, first: &str, write: &str) -> Vec<u8> {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let store = Store::open(&directory.path().join("space.db")).unwrap();
     store.run_batch(&format!("{table}; {first}")).unwrap();
     store.write(|store| store.run_batch(write)).unwrap().1

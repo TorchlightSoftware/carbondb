@@ -970,3 +970,62 @@ No, I already submitted that, and I want you to talk about the next one.
 
 ---
 
+    when two nodes run several sync sessions for one topic at the same time
+
+Why are we doing that?  Is that normal expected usage in p2panda?  Or in CarbonDB?
+
+    Using the OooBuffer in the node's ingest, or re-fetching an operation that failed this way, would fix it for us.
+
+The original issue is somewhat broad... "undefined behavior".  Is your proposal a fix that would resolve all of the undefined behavior or just a part of it?  Maybe we should split this out to be its own issue, and just link to the original.
+
+---
+
+    In the failing run, though, each node initiated 10–11 sync sessions per peer for the one new space
+
+Ok, so it sounds like we actually have two separate issues here:
+
+    1) sync sessions are duplicated / there is no singleton code to reuse them
+    2) when they are duplicated, we receive events out of order, and this should be handled gracefully
+
+We can submit them in one issue, but identitify this, and ask how the team would like to proceed: fixing 1, 2, or both.
+
+    Fixing the duplicates alone would make the loss much rarer
+
+I would propose that as a first step.  It seems like a pull request to that effect could be made concise and targeted.  Would you like to explore reproduction and fix within our fork?
+
+---
+
+Each sync topic's membership task now only acts on its own gossip overlay's events, so no duplicate sync sessions are created.
+
+Before, every membership task received every overlay's events and looked their topic up in a map shared by all tasks, so each forwarded them too: a node holding N topics started N sessions with a new neighbour for each topic.
+
+This then created a follow on problem: Concurrent sessions can deliver a log's operations out of order, which ingest then rejects.  Eliminating the duplicate sessions solves both problems, but further work may be needed if there are other scenarios that could produce out-of-order operations.  May also be related to #1523.
+
+---
+
+Delete all the directories that you've marked "delete".
+
+    Spike: changeset-reads, op-budgets, session-rowid
+    Why: Each decision and its numbers are already in docs, but docs link to them as evidence.
+
+Update the docs to link to a specific commit (you can use the last one in the log), then delete them.
+
+    Spike: p2panda-demo
+
+Same here.
+
+Perform your documentation updates as proposed.
+
+---
+
+    The tests' relay is plain HTTP because p2panda's node builder has no way to trust a self-signed certificate
+
+Does QUIC require a cert?
+
+    The fix is a small p2panda PR that lets the node builder trust a relay certificate (iroh already supports it), so CarbonDB's tests can run a QUIC relay
+
+That's worth doing regardless.
+
+    confirm against a real public relay
+
+Hold off on that.

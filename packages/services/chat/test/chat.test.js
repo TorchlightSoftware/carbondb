@@ -3,14 +3,14 @@
 
 import {describe, it, beforeEach} from 'node:test'
 import assert from 'node:assert'
-import {mkdtempSync, writeFileSync} from 'node:fs'
-import {tmpdir} from 'node:os'
+import {writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {configure} from 'carbondb'
 import {component} from '../index.js'
+import {testDirectory} from '../../../carbondb/test/directory.js'
 
 function configFile() {
-  const path = join(mkdtempSync(join(tmpdir(), 'chat-')), 'carbondb.toml')
+  const path = join(testDirectory('chat-'), 'carbondb.toml')
   writeFileSync(path, 'system = "data/system.db"\n[sync]\nmode = "none"\n')
   return path
 }

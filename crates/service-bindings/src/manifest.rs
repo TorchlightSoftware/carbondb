@@ -215,7 +215,10 @@ mod tests {
 
   #[test]
   fn the_version_changes_with_any_file_in_the_package_but_not_its_installed_dependencies() {
-    let root = tempfile::tempdir().unwrap();
+    // Under the repository's target/, on disk, as every test's data is.
+    let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-data");
+    std::fs::create_dir_all(&test_data).unwrap();
+    let root = tempfile::tempdir_in(test_data).unwrap();
     let write = |path: &str, text: &str| {
       let path = root.path().join(path);
       std::fs::create_dir_all(path.parent().unwrap()).unwrap();

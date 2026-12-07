@@ -56,7 +56,7 @@ mod tests {
 
   #[test]
   fn writes_a_pointer_at_once_unless_an_op_applies_then_when_its_turn_ends() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let store = Store::open(&directory.path().join("s.db")).unwrap();
     store.migrate(crate::channels::service::MIGRATIONS).unwrap();
     let writer = OpWriter::default();

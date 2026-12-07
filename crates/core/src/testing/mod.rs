@@ -19,6 +19,20 @@ use serde_json::{Value, json};
 use crate::error::Result;
 use crate::{Actor, Call, Carbon, Identity, Routing, ServiceStore, Settled};
 
+// A path in the repository's `target/`, where tests keep what they make.
+fn in_target(name: &str) -> std::path::PathBuf {
+  std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(name)
+}
+
+// A fresh directory for a test's data, removed when dropped. It sits under
+// `target/test-data`, on disk, not in the system's temporary directory,
+// which is memory on some hosts.
+pub fn directory() -> tempfile::TempDir {
+  let root = in_target("test-data");
+  std::fs::create_dir_all(&root).unwrap();
+  tempfile::tempdir_in(root).unwrap()
+}
+
 // A single-node CarbonDB in a temporary directory, which lives as long as the
 // directory, running `[notes]`.
 pub fn carbon() -> (tempfile::TempDir, Rc<Carbon>) {
@@ -34,7 +48,7 @@ pub fn config() -> String {
 
 // A test's config with the `[sync]` section given.
 pub fn config_syncing(sync: &str) -> String {
-  let compiled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/carbondb-compiled");
+  let compiled = in_target("carbondb-compiled");
   format!("system = \"data/system.db\"\ncompiled = {:?}\n[sync]\n{sync}\n", compiled.display().to_string())
 }
 
@@ -53,7 +67,7 @@ pub fn syncing(sync: &str) -> (tempfile::TempDir, Rc<Carbon>) {
 // The same, with the timers it schedules on.
 pub fn syncing_timed(sync: &str) -> (tempfile::TempDir, Rc<Carbon>, Timers) {
   show_traces();
-  let directory = tempfile::tempdir().unwrap();
+  let directory = directory();
   std::fs::write(directory.path().join("carbondb.toml"), config_syncing(sync)).unwrap();
   let timers = Timers::default();
   let carbon = Carbon::open(&directory.path().join("carbondb.toml"), timers.schedule(), tasks()).unwrap();
@@ -98,7 +112,7 @@ pub fn probed() -> (tempfile::TempDir, Rc<Carbon>, Timers, Identity) {
 
 // The same, with the timers it schedules on.
 pub fn timed() -> (tempfile::TempDir, Rc<Carbon>, Timers) {
-  let directory = tempfile::tempdir().unwrap();
+  let directory = directory();
   std::fs::write(directory.path().join("carbondb.toml"), config()).unwrap();
   let timers = Timers::default();
   let carbon = Carbon::open(&directory.path().join("carbondb.toml"), timers.schedule(), tasks()).unwrap();

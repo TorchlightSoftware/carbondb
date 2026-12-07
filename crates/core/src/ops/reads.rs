@@ -92,7 +92,7 @@ pub(crate) mod tests {
 
   // A service's store holding the core's tables and a `member` table.
   pub(crate) fn store(member: &str) -> (tempfile::TempDir, Store) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let store = Store::open(&directory.path().join("identity.db")).unwrap();
     store.migrate(crate::channels::service::MIGRATIONS).unwrap();
     store.run_batch(member).unwrap();
@@ -139,7 +139,7 @@ pub(crate) mod tests {
 
   // A channel's log, holding its device-local tables.
   fn log() -> (tempfile::TempDir, Store) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let log = Store::open(&directory.path().join("log.db")).unwrap();
     log.migrate(crate::channels::channel::MIGRATIONS).unwrap();
     (directory, log)

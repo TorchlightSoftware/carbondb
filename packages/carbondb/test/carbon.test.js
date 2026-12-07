@@ -1,7 +1,6 @@
 import {describe, it, before, after, beforeEach} from 'node:test'
 import assert from 'node:assert'
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs'
-import {tmpdir} from 'node:os'
+import {readFileSync, writeFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import {createServer} from 'node:http'
 import {createServer as createTcpServer} from 'node:net'
@@ -9,6 +8,7 @@ import {once} from 'node:events'
 import {dirname, join} from 'node:path'
 import {configure} from '../src/index.js'
 import {packageComponent} from '../src/native.js'
+import {testDirectory} from './directory.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -24,7 +24,7 @@ const afresh = (bytes) => {
 }
 
 function configFile(text = 'system = "data/system.db"\n[sync]\nmode = "none"\n') {
-  const directory = mkdtempSync(join(tmpdir(), 'carbondb-'))
+  const directory = testDirectory('carbondb-')
   const path = join(directory, 'carbondb.toml')
   writeFileSync(path, text)
   return path

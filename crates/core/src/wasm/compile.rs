@@ -194,7 +194,7 @@ mod tests {
 
   #[test]
   fn compiled_code_is_kept_on_disk_for_the_next_engine() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let bytes = afresh(PROBE);
     let (before, kept) = engine(Some(directory.path())).unwrap();
     Component::new(&before, &bytes).unwrap();

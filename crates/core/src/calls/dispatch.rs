@@ -65,7 +65,7 @@ use crate::ops::results::Outcome;
 use crate::sql::authorizer::Read;
 use crate::ops::cutoffs;
 use crate::ops::rewind::{self, Recorded, Sets};
-use crate::calls::service_call::{CallRecord, Conn, ServiceCall, Settle};
+use crate::calls::service_call::{CallRecord, Conn, Run, ServiceCall, Settle};
 use crate::services::quota::Account;
 use crate::services::{self, SERVICE_MISSING, Service};
 use crate::channels::service::{CaughtUp, RunState, ServiceStore};
@@ -285,39 +285,41 @@ impl Carbon {
     let (carbon, here, ended, applied, kept) = (Rc::clone(self), Rc::clone(space), Rc::clone(&live), op.clone(), Rc::clone(&effects));
     let settle: Settle = Box::new(move |result, calls| {
       ended.set(false);
-      let made = kept.borrow().made().map(<[Made]>::to_vec);
-      carbon.finish(&here, &applied, &later, result, calls, made);
+      carbon.finish(&here, &applied, &later, result, calls, kept.take());
       carbon.drain(&here);
     });
     let reading = Reading { place: place_of(&op), store: space.id.clone() };
     let account = account_for(space, &call);
-    Some(ServiceCall::new(self, space, actor(&op), call, op.input.clone(), Conn::Writer, Some(op), effects, live, account, settle, Some(reading)))
+    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: Some(reading) };
+    Some(ServiceCall::new(space, actor(&op), call, op.input.clone(), Conn::Writer(op), run, settle))
   }
 
-  // An op settled. A late op whose run would not match applying it at its
-  // place rolls back and rewinds the store; any other ends its transaction
-  // with its result and answers whoever waits on it.
-  fn finish(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, later: &[Recorded], result: Result<Value>, calls: Vec<CallRecord>, made: Option<Vec<Made>>) {
+  // An op settled, with what its run's effects did. A late op whose run would
+  // not match applying it at its place rolls back and rewinds the store; any
+  // other ends its transaction with its result and answers whoever waits on
+  // it, once the watches its commit owes a run have run, and those its `call`
+  // effects' commits owe.
+  fn finish(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, later: &[Recorded], result: Result<Value>, calls: Vec<CallRecord>, effects: EffectLog) {
     let ran = Ran::of(space.store(), result.is_ok());
     let ran = match ran {
       Ok(ran) => ran,
       Err(failure) => return self.stop(space, failure),
     };
     if !rewind::fits_in_place(&ran.sets, later) {
-      return self.rewind(space, op, made, later);
+      return self.rewind(space, op, effects.made().map(<[Made]>::to_vec), later);
     }
     let before = match oplog::outcome(space.channel.log(), &op.hash) {
       Ok(before) => before,
       Err(failure) => return self.stop(space, failure),
     };
-    match end(space, op, &ran, result, calls, made.as_deref()).and_then(|settled| self.unmake_refused(&settled, made.as_deref()).map(|_| settled)) {
+    match end(space, op, &ran, result, calls, effects.made()).and_then(|settled| self.unmake_refused(&settled, effects.made()).map(|_| settled)) {
       Ok(settled) => {
         self.set_run_state(space, RunState::Idle);
         self.outcome_changed(space, &op.hash, before, settled.is_ok());
         if let Err(failure) = self.reread(space, &[(place_of(op), ran.sets.write_set.iter().cloned().collect())]) {
           return self.stop(space, failure);
         }
-        let settled = settled.map(|settled| Settled { watches: self.committed(&space.id, &settled.tables), ..settled });
+        let settled = settled.map(|settled| Settled { watches: [self.committed(&space.id, &settled.tables).as_slice(), effects.owed()].concat(), ..settled });
         space.answer(&op.hash, settled);
       }
       Err(failure) => self.stop(space, failure),
@@ -514,7 +516,8 @@ impl Carbon {
       carbon.answer_read(&here, reply, result.and_then(|value| Ok(Settled { value, tables: tables?, watches: vec![] })));
     });
     let account = account_for(space, &call);
-    self.start(ServiceCall::new(self, space, actor, call, input, Conn::Reader(reader), None, effects, live, account, settle, None), deadline);
+    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: None };
+    self.start(ServiceCall::new(space, actor, call, input, Conn::Reader(reader), run, settle), deadline);
   }
 
   fn answer_read(self: &Rc<Self>, space: &ServiceStore, reply: Reply, settled: Result<Settled>) {
@@ -584,7 +587,12 @@ pub(crate) fn call_effect(caller: Rc<ServiceCall>, input: Value, timeout: Durati
   match carbon.service_space(&space, &call) {
     Ok(target) => {
       let cause = caller.cause_of(&target).filter(|_| input["caused"] == json!(true));
-      carbon.post(&target, actor, call, input["input"].clone(), cause, timeout, Box::new(move |settled| reply(settled.map(|settled| settled.value))))
+      carbon.post(&target, actor, call, input["input"].clone(), cause, timeout, Box::new(move |settled| {
+        if let Ok(settled) = &settled {
+          caller.owe(&settled.watches);
+        }
+        reply(settled.map(|settled| settled.value))
+      }))
     }
     Err(error) => reply(Err(error)),
   }

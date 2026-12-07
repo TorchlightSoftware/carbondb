@@ -38,6 +38,7 @@ use serde_json::json;
 
 use crate::carbon::{Cancel, Carbon};
 use crate::calls::deadline::Deadline;
+use crate::calls::watch::WatchId;
 use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, internal, timed_out};
 use crate::ops::effects::{EffectLog, Turn};
 use crate::ops::reads::{self, Reading};
@@ -51,12 +52,12 @@ use crate::{Actor, Call, Routing, Db, HandlerContext, Op, Reply};
 // How a service call ends: what it settled with, and the calls it made.
 pub(crate) type Settle = Box<dyn FnOnce(Result<Value>, Vec<CallRecord>)>;
 
-// The connection a service call queries: the space's writer inside an op, a
-// GET's own reader, or, for a read through `callsync` made within an op, a
-// read as of that op's place.
+// The connection a service call queries: the space's writer inside the op it
+// writes within, a GET's own reader, or, for a read through `callsync` made
+// within an op, a read as of that op's place.
 #[derive(Clone)]
 pub(crate) enum Conn {
-  Writer,
+  Writer(Op),
   Reader(Rc<Reader>),
   AsOf(Rc<AsOf>),
 }
@@ -100,25 +101,32 @@ pub(crate) enum Asked {
   Recorded(Result<Value>),
 }
 
+// What every call within one top-level call shares: the core it runs in, and
+// the run it belongs to.
+#[derive(Clone)]
+pub(crate) struct Run {
+  pub(crate) carbon: Rc<Carbon>,
+  // The effects of the run, shared by every call within it.
+  pub(crate) effects: Rc<RefCell<EffectLog>>,
+  // Whether the top-level call is still open; nothing queries after.
+  pub(crate) live: Rc<Cell<bool>>,
+  // The work the top-level call has left; none for `[@carbon]`'s.
+  pub(crate) account: Option<Account>,
+  // The op whose reads it makes, by its place, when it runs within one or is
+  // a `callsync` read made inside one: what its reads of another service are
+  // as of, and who they are kept as read by.
+  pub(crate) reading: Option<Reading>,
+}
+
 pub struct ServiceCall {
-  carbon: Rc<Carbon>,
   space: Rc<ServiceStore>,
   pub actor: Actor,
   pub call: Call,
   pub input: Value,
+  // Its connection; a writer's carries the op it runs within, which calls
+  // within one op share, and so its draws.
   conn: Conn,
-  // The op it runs within, when it writes. Calls within one op share it, and so its draws.
-  op: Option<Op>,
-  // The effects of the run it belongs to, shared by every call within it.
-  effects: Rc<RefCell<EffectLog>>,
-  // The op whose reads it makes, by its place, when it runs within one or is
-  // a `callsync` read made inside one: what its reads of another service are
-  // as of, and who they are kept as read by.
-  reading: Option<Reading>,
-  // Whether the top-level call it belongs to is still open; nothing queries after.
-  live: Rc<Cell<bool>>,
-  // The work the top-level call it belongs to has left; none for `[@carbon]`'s.
-  account: Option<Account>,
+  run: Run,
   calls: RefCell<Vec<CallRecord>>,
   pending: Cell<usize>,
   settle: RefCell<Option<Settle>>,
@@ -131,33 +139,14 @@ pub struct ServiceCall {
 }
 
 impl ServiceCall {
-  #[allow(clippy::too_many_arguments)]
-  pub(crate) fn new(
-    carbon: &Rc<Carbon>,
-    space: &Rc<ServiceStore>,
-    actor: Actor,
-    call: Call,
-    input: Value,
-    conn: Conn,
-    op: Option<Op>,
-    effects: Rc<RefCell<EffectLog>>,
-    live: Rc<Cell<bool>>,
-    account: Option<Account>,
-    settle: Settle,
-    reading: Option<Reading>,
-  ) -> Rc<ServiceCall> {
+  pub(crate) fn new(space: &Rc<ServiceStore>, actor: Actor, call: Call, input: Value, conn: Conn, run: Run, settle: Settle) -> Rc<ServiceCall> {
     Rc::new(ServiceCall {
-      carbon: Rc::clone(carbon),
       space: Rc::clone(space),
       actor,
       call,
       input,
       conn,
-      op,
-      effects,
-      reading,
-      live,
-      account,
+      run,
       calls: RefCell::default(),
       pending: Cell::new(0),
       settle: RefCell::new(Some(settle)),
@@ -173,18 +162,23 @@ impl ServiceCall {
   // are apart so an effect whose input arrives later, as an outgoing
   // request's body does, still takes its slot when it is asked for.
   pub(crate) fn ask_effect(&self, name: &str, input: &Value) -> Result<Asked> {
-    if !self.live.get() {
+    if !self.run.live.get() {
       return Err(self.ended());
     }
     let always = self.space.service().is_some_and(|service| service.always.iter().any(|effect| effect == name));
     if always {
       return Ok(Asked::Make(None));
     }
-    let turn = self.effects.borrow_mut().next(name, input);
+    let turn = self.run.effects.borrow_mut().next(name, input);
     Ok(match turn {
       Turn::Make(slot) => Asked::Make(Some(slot)),
       Turn::Recorded(output) => Asked::Recorded(output),
     })
+  }
+
+  // A commit one of its run's `call` effects made owes these watches a run.
+  pub(crate) fn owe(&self, watches: &[WatchId]) {
+    self.run.effects.borrow_mut().owe(watches);
   }
 
   // Make an effect asked for, keeping its output in its slot, if it took one.
@@ -194,7 +188,7 @@ impl ServiceCall {
     let made: Reply = Box::new(move |output| {
       caller.pending.set(caller.pending.get() - 1);
       if let Some(slot) = slot {
-        caller.effects.borrow_mut().keep(slot, made_with, output.clone());
+        caller.run.effects.borrow_mut().keep(slot, made_with, output.clone());
       }
       reply(output)
     });
@@ -224,7 +218,7 @@ impl ServiceCall {
   }
 
   pub fn carbon(&self) -> &Rc<Carbon> {
-    &self.carbon
+    &self.run.carbon
   }
 
   pub fn space(&self) -> &Rc<ServiceStore> {
@@ -233,13 +227,13 @@ impl ServiceCall {
 
   // Whether the run this call belongs to is still open.
   pub(crate) fn is_live(&self) -> bool {
-    self.live.get()
+    self.run.live.get()
   }
 
   // The work the top-level call it belongs to has left, which its handler's
   // computing is charged to; none for `[@carbon]`, the core's own.
   pub(crate) fn account(&self) -> Option<&Account> {
-    self.account.as_ref()
+    self.run.account.as_ref()
   }
 
   // The cause a write this call makes into a store is bound to: the op it
@@ -263,7 +257,10 @@ impl ServiceCall {
 
   // The op being applied, when this call writes within it.
   fn writing(&self) -> Option<&Op> {
-    self.op.as_ref().filter(|_| self.call.writes())
+    match &self.conn {
+      Conn::Writer(op) if self.call.writes() => Some(op),
+      _ => None,
+    }
   }
 
   // Make a call in another space, as an actor: the `call` effect. Only a local
@@ -289,8 +286,8 @@ impl ServiceCall {
       let result = if guarded { caller.close(result) } else { result };
       caller.answered(&record_call, record_input, result, calls, reply)
     });
-    let callee = ServiceCall::new(&self.carbon, &self.space, self.actor.clone(), call, input, self.conn.clone(), self.op.clone(), Rc::clone(&self.effects), Rc::clone(&self.live), self.account.clone(), settle, self.reading.clone());
-    self.carbon.route(callee);
+    let callee = ServiceCall::new(&self.space, self.actor.clone(), call, input, self.conn.clone(), self.run.clone(), settle);
+    self.run.carbon.route(callee);
   }
 
   // A call to another service: a message, made as the `call` effect and kept
@@ -310,13 +307,13 @@ impl ServiceCall {
   // that service has applied every op it holds before this call's place, and
   // read as of it. A GET outside any op has no place, and reads as things stand.
   fn read_sync(self: &Rc<Self>, call: Call, input: Value, reply: Reply) {
-    let target = match self.carbon.service_space(&self.space.channel.id, &call) {
+    let target = match self.run.carbon.service_space(&self.space.channel.id, &call) {
       Ok(target) => target,
       Err(error) => return reply(Err(error)),
     };
     self.pending.set(self.pending.get() + 1);
     let (caller, read) = (Rc::clone(self), Rc::clone(&target));
-    self.carbon.when_caught_up(&target, self.reading.clone(), Box::new(move |caught_up| match caught_up {
+    self.run.carbon.when_caught_up(&target, self.run.reading.clone(), Box::new(move |caught_up| match caught_up {
       Ok(()) => caller.read_in(&read, call, input, reply),
       Err(error) => caller.answered(&call, input, Err(error), vec![], reply),
     }));
@@ -325,7 +322,7 @@ impl ServiceCall {
   // Run a `callsync` read in the service read, on a reader as of this call's
   // place, keeping there what it read. Its effects are this call's run's.
   fn read_in(self: &Rc<Self>, target: &Rc<ServiceStore>, call: Call, input: Value, reply: Reply) {
-    let opened = match &self.reading {
+    let opened = match &self.run.reading {
       Some(reading) => target.store().reader_as_of(reading.clone()).map(|as_of| Conn::AsOf(Rc::new(as_of))),
       None => target.store().reader().map(|reader| Conn::Reader(Rc::new(reader))),
     };
@@ -338,8 +335,8 @@ impl ServiceCall {
       let kept = keep_reads(&here, &read);
       caller.answered(&record_call, record_input, kept.and(result), calls, reply)
     });
-    let callee = ServiceCall::new(&self.carbon, target, self.actor.clone(), call, input, conn, None, Rc::clone(&self.effects), Rc::clone(&self.live), self.account.clone(), settle, self.reading.clone());
-    self.carbon.route(callee);
+    let callee = ServiceCall::new(target, self.actor.clone(), call, input, conn, self.run.clone(), settle);
+    self.run.carbon.route(callee);
   }
 
   // A call this one made inside its run has answered: keep it among its calls, and answer.
@@ -350,7 +347,7 @@ impl ServiceCall {
 
   // End a call's savepoint, keeping its writes or rolling them back.
   fn close(&self, result: Result<Value>) -> Result<Value> {
-    if !self.live.get() {
+    if !self.run.live.get() {
       return Err(self.ended());
     }
     self.space.store().end_savepoint(result.is_ok()).and(result)
@@ -369,12 +366,12 @@ impl ServiceCall {
   // The `db` binding: the service's own tables on this call's connection,
   // with its op. `[@carbon]`'s statements are the core's own.
   fn db(&self) -> Result<Box<dyn Db + '_>> {
-    if !self.live.get() {
+    if !self.run.live.get() {
       return Err(self.ended());
     }
-    let window = CallWindow { service: !self.call.confined, op: self.writing().cloned(), account: self.account.clone() };
+    let window = CallWindow { service: !self.call.confined, op: self.writing().cloned(), account: self.run.account.clone() };
     Ok(match &self.conn {
-      Conn::Writer => Box::new(self.space.store().scoped(window)),
+      Conn::Writer(_) => Box::new(self.space.store().scoped(window)),
       Conn::Reader(reader) => Box::new(reader.scoped(window)),
       Conn::AsOf(as_of) => Box::new(as_of.scoped(window)),
     })
@@ -388,7 +385,7 @@ fn keep_reads(target: &ServiceStore, conn: &Conn) -> Result<()> {
   match conn {
     Conn::AsOf(as_of) => reads::record(target.channel.log(), &target.id, &as_of.end()?, as_of.reading()),
     Conn::Reader(reader) => reader.end().map(|_| ()),
-    Conn::Writer => Ok(()),
+    Conn::Writer(_) => Ok(()),
   }
 }
 
@@ -428,7 +425,7 @@ impl HandlerContext for ServiceCall {
   }
 
   fn call(self: Rc<Self>, key: &str, input: Value, reply: Reply) {
-    if !self.live.get() {
+    if !self.run.live.get() {
       return reply(Err(self.ended()));
     }
     let call = match Call::from_key(key).and_then(|call| allowed(&self.call, &call).map(|_| call)) {
@@ -443,7 +440,7 @@ impl HandlerContext for ServiceCall {
   }
 
   fn callsync(self: Rc<Self>, key: &str, input: Value, reply: Reply) {
-    if !self.live.get() {
+    if !self.run.live.get() {
       return reply(Err(self.ended()));
     }
     let call = match Call::from_key(key).and_then(|call| allowed(&self.call, &call).map(|_| call)) {

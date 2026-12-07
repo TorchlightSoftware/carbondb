@@ -110,7 +110,7 @@ mod tests {
   use serde_json::{Value, json};
 
   fn config() -> (tempfile::TempDir, PathBuf) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let path = directory.path().join("carbondb.toml");
     std::fs::write(&path, crate::testing::config()).unwrap();
     (directory, path)
@@ -137,7 +137,7 @@ mod tests {
 
   #[test]
   fn a_config_it_cannot_open_is_refused_from_start() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let error = Runtime::start(&directory.path().join("missing.toml")).err().unwrap();
     assert_eq!(error.status, 400);
   }

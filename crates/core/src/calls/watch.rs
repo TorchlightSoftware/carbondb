@@ -414,6 +414,22 @@ mod tests {
     assert!(write.borrow_mut().take().unwrap().is_ok(), "which frees the write");
   }
 
+  // `[@carbon]` writes a channel's ref through its `POST [channel]/ref` call
+  // effect, a commit in another store; its answer waits for what that owes.
+  #[test]
+  fn a_write_waits_for_the_watches_its_call_effects_commits_owe_a_run() {
+    use crate::testing::{actor, alice, call_now, carbon};
+    use serde_json::json;
+
+    let (_directory, carbon) = carbon();
+    let identity = alice(&carbon);
+    let refs = carbon.watch(&identity.personal, Some(&identity.id), "GET [channel]/refs", Rc::new(|_: Result<Value>| {})).unwrap();
+    let create = Call::from_key("POST [@carbon]/channel").unwrap();
+    let here = carbon.service_space(&identity.personal, &create).unwrap();
+    let settled = call_now(&carbon, &here, &actor(&identity), "POST [@carbon]/channel", json!({"name": "Lobby"})).unwrap();
+    assert_eq!(settled.watches, [refs]);
+  }
+
   #[test]
   fn runs_first_keeps_its_read_set_when_a_run_fails_and_runs_again_once_outdated() {
     assert!(Reads::unseen().stale);

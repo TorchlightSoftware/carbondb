@@ -302,7 +302,7 @@ mod tests {
 
   // A space holding a service's tables of every kind a lookup meets.
   fn store() -> (tempfile::TempDir, Store) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let store = Store::open(&directory.path().join("space.db")).unwrap();
     let schema = "
       CREATE TABLE note (id TEXT PRIMARY KEY, text TEXT) WITHOUT ROWID;

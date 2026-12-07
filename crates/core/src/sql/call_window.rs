@@ -128,7 +128,7 @@ mod tests {
   use serde_json::json;
 
   fn store() -> (tempfile::TempDir, Store) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = crate::testing::directory();
     let store = Store::open(&directory.path().join("space.db")).unwrap();
     store.run_batch("CREATE TABLE message (id TEXT PRIMARY KEY, text TEXT)").unwrap();
     (directory, store)

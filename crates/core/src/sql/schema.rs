@@ -68,7 +68,7 @@ mod tests {
       ("CREATE TABLE note (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT)", Some("INTEGER PRIMARY KEY")),
     ];
     for (sql, expected) in cases {
-      let directory = tempfile::tempdir().unwrap();
+      let directory = crate::testing::directory();
       let store = Store::open(&directory.path().join("s.db")).unwrap();
       store.scoped(CallWindow { service: true, op: None, account: None }).run(sql, &[]).unwrap();
       store.run_batch("CREATE TABLE carbon_log (text TEXT)").unwrap();
