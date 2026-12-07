@@ -23,7 +23,7 @@ impl Carbon {
   // A call from the app, by its service key, on a channel's handle or, with
   // none, the system handle; made as the identity named, or as no one. On a
   // channel, `[name]` reaches the service the channel names, and `[@carbon]`
-  // the channel's local space. A write answers once the watches its commit
+  // the channel's `[@carbon]` store. A write answers once the watches its commit
   // owes a run have run; a GET at once.
   pub fn call(self: &Rc<Self>, space: Option<&str>, identity: Option<&str>, key: &str, input: Value, answer: Answer) {
     let made = self.actor(identity).and_then(|actor| Ok((actor, Call::from_key(key)?)));

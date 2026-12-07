@@ -6,7 +6,7 @@ What is built is the flow a person first takes: found an identity on one device,
 
 ## What p2panda gives, and what it does not
 
-CarbonDB uses p2panda 0.8.1, on iroh 1.4.1:
+CarbonDB uses p2panda 0.8.2, on iroh 1.6.0, with one fix carried from a fork until p2panda releases it ([discovery](#discovery)):
 
 - **Causal delivery, not a total order.** Each device's log arrives in the order it was written, and an operation is held until the operations it depends on have arrived. Concurrent operations stay unordered, so CarbonDB's shared order and rewind are still needed.
 - **Space ids are p2panda's.** `Node::create_space()` picks the id itself.
@@ -16,6 +16,28 @@ CarbonDB uses p2panda 0.8.1, on iroh 1.4.1:
 - **Credentials** are an Ed25519 signing key and an X25519 identity secret. They can be generated or deserialized, not built from keys given to p2panda.
 - **No direct channel between two devices.** An ephemeral stream broadcasts signed, unstored messages to whoever subscribes to its topic, 4096 bytes by default.
 - **Streams outside spaces.** A stream on a topic carries signed, unencrypted operations to whoever follows the topic, kept and synced like a space's, with no access control: each operation carries only its verified author.
+
+## p2panda's pieces
+
+| Piece | What it is | Starts | Ends |
+|---|---|---|---|
+| Node | One signing key, its SQLite store, its network stack | `spawn` | Dropped: p2panda has no shutdown call, so iroh closes its endpoint ungracefully ([p2panda#1268](https://github.com/p2panda/p2panda/issues/1268)) |
+| Address book | Per node: every known node's id, its addresses, and which topics it holds | With the node | With the node |
+| Discovery | Random walks over the address book; each step is a session with one node that swaps addresses and compares topics privately, revealing only topics both hold | With the node; walkers restart when this node adds a topic | With the node |
+| Space | An encrypted topic with a member list (members are signing keys) | Creator: `create_space`; others: `space(id)` then wait to be added | `close` |
+| Gossip overlay | Per topic: the neighbours this node exchanges with, seeded only from address-book nodes known to hold the topic | When the node subscribes to the topic, and again when the address book learns a new holder | When the node leaves the topic |
+| Sync session | Per topic and neighbour: catches up on missing ops, then stays open and carries new ops live | When two nodes become gossip neighbours on the topic | When either leaves the overlay, or the connection fails (retried after 5s) |
+| Ephemeral stream | An unlogged topic for short exchanges | `ephemeral_stream` | When dropped |
+
+## Discovery
+
+Two devices exchange a channel's ops only over a sync session for its space, and that session opens only once discovery has recorded, in each node's address book, that the other holds the space. Knowing where a device is, from pairing, is not enough. As released, a node that starts holding a space only restarts its discovery walkers, and a restarted walk begins at a bootstrap node; one that holds neither space teaches nothing, and the walker backs off 1–5s before it reaches the peer. With a bootstrap configured, a device waited 1–4s for each channel it newly held, and a new device's chain of channels (its identity's, then its personal channel) paid it each time.
+
+CarbonDB builds against a fork carrying the fix, every p2panda crate patched in the root `Cargo.toml`: a node whose topics grow also runs a discovery session at once with every node in its address book it can reach, and each channel's first ops arrive in about 0.3s. It is proposed upstream as [p2panda#1643](https://github.com/p2panda/p2panda/pull/1643).
+
+A new device without a bootstrap still waits several seconds to join an identity: its node is not reachable through its relay for about 3s after it starts, and a discovery session begun before then waits out its 3s timeout.
+
+Other p2panda defects found while tracing this, proposed upstream and not carried: a gossip receiver that keeps polling its ended event stream ([p2panda#1644](https://github.com/p2panda/p2panda/pull/1644)), and a node starting one sync session per topic it holds with each new neighbour, whose concurrent sessions can deliver a log out of order so that ingest loses an operation ([p2panda#1645](https://github.com/p2panda/p2panda/pull/1645)); the second stalls a new channel in about 1 run in 5 of the three-device milestone test.
 
 ## Nodes
 

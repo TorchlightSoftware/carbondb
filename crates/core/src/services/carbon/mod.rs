@@ -1,16 +1,18 @@
-//! `[@carbon]`, the device's local service: host code that runs once, on this
-//! device, and never replicates. It runs in local spaces: on the system
-//! handle, in the system database, it founds and lists the identities here,
-//! and has this device ask to join one or accept an invitation to
-//! (`crate::nodes::pairing`); on a channel's handle, in the channel's local
-//! space, acting as that handle's identity, it adds a service or a channel,
-//! and reads the status of the channel or of one service it names.
+//! `[@carbon]`, the core's own service: host code rather than a component,
+//! running in every channel like any service, its ops in the channel's log
+//! and replaying on every replica, with what it does once recorded as
+//! effects. On the system handle, in the system, a local channel that never
+//! replicates, it founds and lists the identities here, and has this device
+//! ask to join one or accept an invitation to (`crate::nodes::pairing`); on a
+//! channel's handle, in that channel, acting as that handle's identity, it
+//! adds a service or a channel, and reads the status of the channel or of one
+//! service it names.
 //!
 //! It is part of the core, not a service like the others: it reaches keys,
 //! space files, p2panda nodes and the system database directly, and only it
 //! creates spaces (`spaces`). Everything it changes in a channel or service
 //! goes through that one's own calls, made as effects of its own op, which is
-//! logged in the local space it runs in, marked with this device. What a
+//! logged in the channel it runs in, marked with this device. What a
 //! service records only on `[@carbon]`'s word carries a signature by the op's
 //! device key (`carbondb_service_bindings::signature`).
 

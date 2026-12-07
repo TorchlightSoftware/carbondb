@@ -2,7 +2,7 @@
 
 Status: agreed — the first milestone is built (identity, a second device joining it, a service in the personal channel, chat between two devices), and so is joining in both directions, for a device to an identity and an identity to a channel, with each identity's list and each member's devices following it (see [docs/sync.md](../docs/sync.md)); next, fetching packages from peers
 
-This plan carries each service's ops between devices and identities with p2panda 0.8, behind CarbonDB's identity-level API. What is built is described in [docs/sync.md](../docs/sync.md): one node per identity, spaces created only by the core through `[@carbon]`, publishing from the op log, the check on every received op, loading in the `ref` sync mode, joining an identity or a channel by a code, either side making it, and each identity's list. [implementation.md](implementation.md) holds the wider design; where the two disagree about p2panda, this file wins.
+This plan carries each channel's ops between devices and identities with p2panda 0.8, behind CarbonDB's identity-level API. What is built is described in [docs/sync.md](../docs/sync.md): one node per identity, spaces created only by the core through `[@carbon]`, publishing from the op log, the check on every received op, loading in the `ref` sync mode, joining an identity or a channel by a code, either side making it, and each identity's list. [implementation.md](implementation.md) holds the wider design; where the two disagree about p2panda, this file wins.
 
 ## Agreed, not built yet
 
@@ -13,12 +13,12 @@ This plan carries each service's ops between devices and identities with p2panda
 
 ### Receiving
 
-- If an identity's list later names a device whose messages failed the check as an unlisted device, they are offered again from the signed operations the sync file's `carbon_error` keeps. That needs a way to decode a kept operation's body again, which p2panda encrypts towards the space's members.
+- If an identity's list later names a device whose messages failed the check as an unlisted device, they are offered again from the signed operations its channel log's `carbon_error` keeps. That needs a way to decode a kept operation's body again, which p2panda encrypts towards the space's members.
 
 ### Sync modes
 
 - `manual`: the app loads spaces itself, with `POST [@carbon]/sync/start`. `all`: not yet defined. Both are refused as not built.
-- Unloading: removing this device's copy of a channel or a service, the reverse of loading it, under a precise name and with full cleanup: its spaces, its local space, its node no longer following them, and its sync bookkeeping. The former `DELETE [@carbon]/data` did part of this and was removed until the sync modes define it.
+- Unloading: removing this device's copy of a channel or a service, the reverse of loading it, under a precise name and with full cleanup: its log and its services' stores, its node no longer following its space, and its sync bookkeeping. The former `DELETE [@carbon]/data` did part of this and was removed until the sync modes define it.
 
 ## Open
 
@@ -43,7 +43,7 @@ This plan carries each service's ops between devices and identities with p2panda
 
 ### Status
 
-- Where `GET [@carbon]/status` reads access from, now that p2panda access is per device and CarbonDB speaks in identities. It already reports each service's lifecycle state; it also reports sync as off, waiting or on, and the peers this device has synced each service with.
+- Where `GET [@carbon]/status` reads access from, now that p2panda access is per device and CarbonDB speaks in identities. It already reports each service's lifecycle state; it also reports sync as off, waiting or on, and the peers this device has synced each channel with.
 
 ## Build order
 

@@ -110,7 +110,6 @@ What a person can do on a single device is built, and explained in [docs/](../do
 
 - [A call a crash interrupts leaves a consistent result](backlog/crash-recovery.md)
 - [A device can see and bound how long a callsync read waits for the service it reads](backlog/catch-up-waits.md)
-- [A device keeps syncing after a topic it left receives a message](backlog/gossip-after-unsubscribe.md)
 - [A caller can wait for more than one device to hold its op](backlog/quorum.md)
 - [A company can allow or prevent adding a member to its team](backlog/parent-rules-on-child-members.md)
 - [A manager can move a channel to a different parent](backlog/reassign-space-parent.md)

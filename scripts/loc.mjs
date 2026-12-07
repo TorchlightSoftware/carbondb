@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Lines-of-code report for the repository, printed as Markdown: the size of each area
-// (product crates, spikes, JS packages, docs), how much of crates/core is tests, and the
-// size of every core module, spike, service and package. Counts come from cloc over the
+// (product crates, JS packages, docs), how much of crates/core is tests, and the
+// size of every core module, service and package. Counts come from cloc over the
 // files git tracks; "code" leaves out blank and comment lines.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
@@ -16,7 +16,6 @@ const generated = new Set(['Cargo.lock', 'package-lock.json'])
 // The areas of the summary table, each a list of paths (directories or files).
 const areas = [
   { label: '`crates/` (the product)', paths: ['crates'] },
-  { label: '`spikes/`', paths: ['spikes'] },
   { label: '`packages/` (JS/Node side)', paths: ['packages'] },
   { label: 'Docs (`docs`, `stories`, `perspectives`, README)', paths: ['docs', 'stories', 'perspectives', 'README.md'] },
 ]
@@ -83,17 +82,6 @@ const summarySection = rows =>
   ) +
   '\n\nBlank and comment lines are left out. Lock files are skipped, and so are files cloc cannot classify (the vendored `.wit` files, the built `.wasm` binaries).'
 
-const spikesSection = rows => {
-  const spikes = largestFirst(byChild(rows, 'spikes'))
-  const [[largest, largestRows], ...rest] = spikes
-  const coreCode = total(under(rows, core)).code
-  const comparison = total(largestRows).code > coreCode ? `, more than all of \`${core}\` (${n(coreCode)})` : ''
-  return [
-    `## Spikes: ${n(total(under(rows, 'spikes')).code)} lines, ${n(total(largestRows).code)} of them in \`${largest}\``,
-    `\`${largest}\` has ${n(total(largestRows).files)} files${comparison}. The other ${rest.length} spikes: ${sizeList(rest)}.`,
-  ].join('\n\n')
-}
-
 // Test code in crates/core: the test directories, plus the inline test modules and
 // test functions found in the rest of src.
 const coreTests = rows => {
@@ -157,6 +145,6 @@ const densitySection = rows => {
 }
 
 const report = rows =>
-  [summarySection, spikesSection, coreSection, othersSection, densitySection].map(section => section(rows)).join('\n\n')
+  [summarySection, coreSection, othersSection, densitySection].map(section => section(rows)).join('\n\n')
 
 console.log(report(countFiles(trackedFiles())))

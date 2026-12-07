@@ -1,6 +1,6 @@
 # Things to verify
 
-Claims the design leans on that nobody has confirmed yet. Each says what we believe, why it matters, and how to check it. p2panda references are to the commit pinned in `spikes/p2panda-demo/Cargo.toml` (`da80c05`).
+Claims the design leans on that nobody has confirmed yet. Each says what we believe, why it matters, and how to check it. p2panda references are to the commit pinned in the p2panda demo spike's [Cargo.toml](https://github.com/TorchlightSoftware/carbondb/blob/efff10cfa0affe5548d4d983d20aa26cadcedb48/spikes/p2panda-demo/Cargo.toml) (`da80c05`).
 
 ## p2panda
 

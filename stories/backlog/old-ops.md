@@ -69,7 +69,7 @@ Yjs, Automerge, Holochain and Freenet never refuse an old update and keep foreve
 - **Cut-off ops that depend on each other** across devices, such as a reply to a cut-off message: is ordering the re-issued ops the application's concern, or does the core hand over cut-off ops with what they caused?
 - **Handing cut-off ops to the application:** an event when the horizon arrives, a list it asks for, or both?
 - **Trusting a snapshot.** How does a device catching up trust the snapshot a peer gives it: for example, a hash of each store at the horizon published in the horizon op, checked against several members?
-- **p2panda's prune flag.** p2panda 0.8.1 ships a `PruneFlag` header extension and a `log_prune` processor: an author flags an op, and every earlier op in that author's log may be deleted network-wide. CarbonDB sets none today. Does a horizon decide where each device's prune flag goes?
+- **p2panda's prune flag.** p2panda 0.8.2 ships a `PruneFlag` header extension and a `log_prune` processor: an author flags an op, and every earlier op in that author's log may be deleted network-wide. CarbonDB sets none today. Does a horizon decide where each device's prune flag goes?
 
 ### Versions and reporting
 

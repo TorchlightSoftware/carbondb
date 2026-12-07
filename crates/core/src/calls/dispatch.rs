@@ -545,7 +545,7 @@ impl Carbon {
 }
 
 // The service a call reaches: the space's own, set up here, by the name it
-// goes by. A local space runs `[@carbon]` only.
+// goes by. The system answers `[@carbon]` only.
 fn answering(carbon: &Carbon, space: &ServiceStore, call: &Call) -> Result<Rc<Service>> {
   match (space.answers(call), space.service()) {
     (true, Some(service)) => Ok(service),

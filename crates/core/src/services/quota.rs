@@ -8,8 +8,9 @@
 //! elsewhere. Both are charged to one account, in fuel, a VM step costing
 //! `FUEL_PER_STEP`. A quota names it in milliseconds of work on the reference
 //! machine, an Intel i7-7700HQ, which spends about 5 million fuel and 100,000
-//! VM steps a millisecond (spikes/op-budgets): a sense of cost for whoever
-//! writes a service, not a clock. Its default, 20 ms, is a tenth of the
+//! VM steps a millisecond, as measured by the op-budgets spike
+//! (<https://github.com/TorchlightSoftware/carbondb/tree/efff10cfa0affe5548d4d983d20aa26cadcedb48/spikes/op-budgets>):
+//! a sense of cost for whoever writes a service, not a clock. Its default, 20 ms, is a tenth of the
 //! 200 ms a call is meant to take, since services mostly wait on I/O rather
 //! than compute.
 //!

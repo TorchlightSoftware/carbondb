@@ -15,7 +15,7 @@ We built the kept WAL first, as the built-in primitive, then measured both.
 
 ## What we measured
 
-`spikes/changeset-reads` keeps a store as the core does: 10,000 ops, each writing one busy row and one other row in its own transaction, recording its place, changeset, start snapshot and written rows. Measured 2026-11-20 on one laptop (Intel i7-7700HQ); the spike's [README](../spikes/changeset-reads/README.md) has every number and how to run it again.
+The [changeset-reads spike](https://github.com/TorchlightSoftware/carbondb/tree/efff10cfa0affe5548d4d983d20aa26cadcedb48/spikes/changeset-reads) keeps a store as the core does: 10,000 ops, each writing one busy row and one other row in its own transaction, recording its place, changeset, start snapshot and written rows. Measured 2026-11-20 on one laptop (Intel i7-7700HQ); the spike's [README](https://github.com/TorchlightSoftware/carbondb/blob/efff10cfa0affe5548d4d983d20aa26cadcedb48/spikes/changeset-reads/README.md) has every number and how to run it again.
 
 | Kept on disk | Per op |
 |---|---|
