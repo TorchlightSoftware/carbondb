@@ -7,3 +7,5 @@ publish.sh
 packages/carbondb/wit/
 packages/carbondb/fixtures/*/*.wasm
 packages/services/*/*.wasm
+# A clone of p2panda for upstream pull requests, with its own git history.
+p2panda-fork/

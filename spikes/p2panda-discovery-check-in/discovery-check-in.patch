@@ -1,19 +1,23 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 90fa7eb..6f23f37 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -9,6 +9,10 @@
+@@ -13,6 +13,10 @@ Highlights are marked with a pancake 🥞
  
- ## Unreleased
+ - node: Define `EventDelivery` traits and types [#1608](https://github.com/p2panda/p2panda/pull/1608)
  
 +### Changed
 +
 +- net: Subscribing to a new topic runs a discovery session at once with every reachable node in the address book, so nodes already known learn of the shared topic without waiting for a random walk [#PR](https://github.com/p2panda/p2panda/pull/PR)
 +
- ## [0.8.1] - 13/11/2026
+ ### Fixed
  
- ### Changed
+ - core: Compare verifying key bytes, not string [#1639](https://github.com/p2panda/p2panda/pull/1639)
+diff --git a/p2panda-net/src/discovery/actors/manager.rs b/p2panda-net/src/discovery/actors/manager.rs
+index e9903b0..d1bdd0a 100644
 --- a/p2panda-net/src/discovery/actors/manager.rs
 +++ b/p2panda-net/src/discovery/actors/manager.rs
-@@ -13,7 +13,8 @@
+@@ -13,7 +13,8 @@ use std::time::Instant;
  use iroh::endpoint::QuicTransportConfig;
  use iroh::protocol::ProtocolHandler;
  use p2panda_discovery::DiscoveryResult;
@@ -23,7 +27,7 @@
  use ractor::concurrency::JoinHandle;
  use ractor::thread_local::{ThreadLocalActor, ThreadLocalActorSpawner};
  use ractor::{ActorId, ActorProcessingErr, ActorRef, RpcReplyPort, SupervisionEvent};
-@@ -68,6 +69,11 @@
+@@ -68,6 +69,11 @@ pub enum ToDiscoveryManager {
      /// moments where the application needs discovery.
      ResetWalkers,
  
@@ -35,7 +39,7 @@
      /// Subscribe to system events.
      Events(RpcReplyPort<broadcast::Receiver<DiscoveryEvent>>),
  
-@@ -135,6 +141,20 @@
+@@ -135,6 +141,20 @@ impl DiscoveryManagerState {
          ));
      }
  
@@ -56,7 +60,7 @@
      /// Returns true if the given node is stale.
      pub async fn is_stale(&self, remote_node_id: NodeId) -> bool {
          let Ok(Some(node_info)) = self.address_book.node_info(remote_node_id).await else {
-@@ -161,7 +181,8 @@
+@@ -161,7 +181,8 @@ pub enum DiscoverySessionInfo {
      Initiated {
          remote_node_id: NodeId,
          session_id: DiscoverySessionId,
@@ -66,7 +70,7 @@
          session_ref: ActorRef<ToDiscoverySession>,
          started_at: Instant,
          #[allow(unused)]
-@@ -356,6 +377,11 @@
+@@ -356,6 +377,11 @@ impl ThreadLocalActor for DiscoveryManager {
                                  if difference.is_empty() || !difference.is_subset(&event.value) {
                                      continue;
                                  }
@@ -78,7 +82,7 @@
                              }
                              Some(event) = node_info_rx.recv() => {
                                  // Reset walkers if new transport info was set, ignore if we're
-@@ -392,41 +418,12 @@
+@@ -392,41 +418,12 @@ impl ThreadLocalActor for DiscoveryManager {
                      return Ok(());
                  }
  
@@ -126,7 +130,7 @@
              }
              ToDiscoveryManager::AcceptSession(remote_node_id, connection) => {
                  // TODO: Have a max. of concurrently running discovery sessions.
-@@ -487,7 +484,11 @@
+@@ -487,7 +484,11 @@ impl ThreadLocalActor for DiscoveryManager {
                      insert_address_book(state, discovery_result.clone()).await;
                  state.metrics.newly_learned_transport_infos += newly_learned_transport_infos;
  
@@ -139,7 +143,7 @@
                      // Continue random walk.
                      state.next_walk_step(
                          walker_ref.clone(),
-@@ -532,7 +533,11 @@
+@@ -532,7 +533,11 @@ impl ThreadLocalActor for DiscoveryManager {
                      "failed discovery session: {err:#}"
                  );
  
@@ -152,7 +156,7 @@
                      // Continue random walk.
                      state.repeat_last_walk_step(walker_ref.clone());
                  }
-@@ -605,6 +610,52 @@
+@@ -605,6 +610,52 @@ impl ThreadLocalActor for DiscoveryManager {
      }
  }
  
@@ -205,6 +209,8 @@
  /// Populates the address book with results from discovery session and returns number of newly
  /// learned transport infos.
  async fn insert_address_book(
+diff --git a/p2panda-net/src/discovery/tests.rs b/p2panda-net/src/discovery/tests.rs
+index 964e436..8d1ef9a 100644
 --- a/p2panda-net/src/discovery/tests.rs
 +++ b/p2panda-net/src/discovery/tests.rs
 @@ -1,10 +1,15 @@
@@ -225,7 +231,7 @@
  
  async fn session_ended_handle(node: &TestNode) -> JoinHandle<()> {
      let mut events = node.discovery.events().await.unwrap();
-@@ -53,3 +58,63 @@
+@@ -53,3 +58,63 @@ async fn smoke_test() {
      let result = bob.address_book.node_info(alice.node_id()).await.unwrap();
      assert!(result.is_some());
  }

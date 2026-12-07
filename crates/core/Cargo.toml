@@ -24,10 +24,10 @@ toml = "1.1.8"
 rand = { version = "0.10.1", default-features = false, features = ["std_rng"] }
 tokio = { version = "1.54.1", features = ["sync", "rt", "rt-multi-thread", "time", "net", "macros"] }
 tokio-stream = "0.1"
-p2panda = "0.8.1"
-p2panda-core = "0.8.1"
-p2panda-encryption = "0.8.1"
-p2panda-spaces = "0.8.1"
+p2panda = "0.8.2"
+p2panda-core = "0.8.2"
+p2panda-encryption = "0.8.2"
+p2panda-spaces = "0.8.2"
 getrandom = "0.4.3"
 wasmtime = { version = "=50.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "component-model-async", "async", "std", "cache", "parallel-compilation"] }
 wasmtime-wasi = { version = "=50.0.1", default-features = false, features = ["p2", "p3"] }
@@ -40,3 +40,5 @@ http-body-util = "0.1.5"
 [dev-dependencies]
 tempfile = "3"
 iroh-relay = { version = "1.4.1", features = ["server"] }
+# Prints what p2panda and iroh trace in tests, when RUST_LOG asks for it.
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

@@ -12,7 +12,7 @@ use std::time::Duration;
 use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 
 use super::*;
-use crate::nodes::runtime;
+use crate::nodes::{network_id, runtime};
 use crate::testing::{awaited, found, on, on_awaited, register_script, syncing, texts, until_within};
 
 // How long two devices may take to find each other and sync.
@@ -67,9 +67,9 @@ fn relay() -> (Server, String) {
   (server, url)
 }
 
-// A p2panda node behind a relay, as a bootstrap for others: its id.
+// A p2panda node on CarbonDB's network behind a relay, as a bootstrap for others: its id.
 fn bootstrap(relay: &str) -> (p2panda::Node, String) {
-  let builder = p2panda::builder().mdns_mode(p2panda::network::MdnsDiscoveryMode::Disabled).relay_url(relay.parse().unwrap());
+  let builder = p2panda::builder().network_id(network_id()).mdns_mode(p2panda::network::MdnsDiscoveryMode::Disabled).relay_url(relay.parse().unwrap());
   let node = runtime().block_on(builder.spawn()).unwrap();
   let id = node.id().to_hex();
   (node, id)

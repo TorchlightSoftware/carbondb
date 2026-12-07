@@ -22,4 +22,23 @@ Is this already documented somewhere?  I propose to document it in docs/p2panda-
 
 ---
 
+    Where old-ops.md says something different:
+    - A device offline too long
+    - Who publishes
 
+Agreed, these are both refinements of our earlier discussion, and the document can be updated to that effect.
+
+    What gets pruned (:44): the doc asks "when old ops can be pruned, such as old chat messages". That's deleting application data.
+
+No.  Application data is stored in SQLite, as will be said "chat messages".  Deleting an oplog that everyone has already seen and synced is safe to do.  It does mean however that newcomers to the chat will need SQLite snapshot + ops in order to catch up with their peers.
+
+Please update the doc with this as well as the remaining open questions, and any other updates you are suggesting.
+
+Then mark this agenda item as planned.
+
+---
+
+1: I agree, you can put it in the backlog.
+2, 3, 4: set aside, don't build
+
+And update the docs/holochain.md document as needed.  Then mark this as planned, and let's talk about the tests.

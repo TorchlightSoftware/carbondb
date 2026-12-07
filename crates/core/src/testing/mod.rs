@@ -52,12 +52,21 @@ pub fn syncing(sync: &str) -> (tempfile::TempDir, Rc<Carbon>) {
 
 // The same, with the timers it schedules on.
 pub fn syncing_timed(sync: &str) -> (tempfile::TempDir, Rc<Carbon>, Timers) {
+  show_traces();
   let directory = tempfile::tempdir().unwrap();
   std::fs::write(directory.path().join("carbondb.toml"), config_syncing(sync)).unwrap();
   let timers = Timers::default();
   let carbon = Carbon::open(&directory.path().join("carbondb.toml"), timers.schedule(), tasks()).unwrap();
   register_notes(&carbon);
   (directory, carbon, timers)
+}
+
+// Print what p2panda and iroh trace to stderr, filtered as RUST_LOG says (as
+// `RUST_LOG=p2panda_net=debug`); without RUST_LOG, nothing.
+fn show_traces() {
+  if std::env::var_os("RUST_LOG").is_some() {
+    let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).try_init();
+  }
 }
 
 // The core's test fixture `[probe]`, a Rust component that reports what it sees of its host.

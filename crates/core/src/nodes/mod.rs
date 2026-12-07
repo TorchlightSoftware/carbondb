@@ -47,6 +47,11 @@ use crate::services::carbon as local;
 // It is not secret: spaces are encrypted towards their members.
 const NETWORK: &str = "carbondb";
 
+// CarbonDB's network, as p2panda names it: a node connects only to nodes on the same one.
+pub(crate) fn network_id() -> p2panda::NetworkId {
+  Hash::digest(NETWORK).into()
+}
+
 // The runtime every node in this process runs on, started on first use.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
   static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -217,7 +222,7 @@ fn builder(credentials: Credentials, store: &std::path::Path, network: &Network)
   let builder = p2panda::builder()
     .credentials(credentials)
     .database_url(&format!("sqlite://{}?mode=rwc", store.display()))
-    .network_id(Hash::digest(NETWORK).into())
+    .network_id(network_id())
     .ack_policy(AckPolicy::Explicit)
     .mdns_mode(mdns_mode(network.mdns));
   let builder = network.relays.iter().fold(builder, |builder, relay| builder.relay_url(relay.clone()));

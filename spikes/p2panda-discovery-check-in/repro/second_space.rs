@@ -10,7 +10,7 @@
 //!
 //! The nodes find each other only through a relay, with mDNS off, and let discovery settle after
 //! the first space syncs, as nodes that have run a while have. Needs
-//! `iroh-relay = { version = "1.4.1", features = ["server"] }` as a dev-dependency of the `p2panda`
+//! `iroh-relay = { version = "1.5.0", features = ["server"] }` as a dev-dependency of the `p2panda`
 //! crate. Run with `cargo test -p p2panda --test second_space -- --nocapture`.
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -26,6 +26,9 @@ use tokio_stream::StreamExt;
 
 /// How long the nodes run after the first space syncs, before penguin subscribes to the second.
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// A wait shorter than a walker's shortest backoff (1s): the second space synced without one.
+const AT_ONCE: Duration = Duration::from_secs(1);
 
 /// A relay on localhost serving plain HTTP, and its URL.
 async fn relay() -> (Server, RelayUrl) {
@@ -106,8 +109,10 @@ async fn second_space_wait(with_bootstrap_node: bool) -> Duration {
     }
 
     // Penguin syncs the first space: from here on it knows where panda is.
+    let started = Instant::now();
     let (_first_pending, mut first_rx) = penguin.space::<String>(first.id()).await.unwrap();
     message_from(&mut first_rx, panda.id()).await;
+    println!("penguin waited {:?} for the first space", started.elapsed());
     tokio::time::sleep(SETTLE).await;
 
     // Then penguin subscribes to the second space.
@@ -122,11 +127,11 @@ async fn second_space_wait(with_bootstrap_node: bool) -> Duration {
 #[tokio::test]
 async fn a_second_space_syncs_at_once_with_a_peer_already_known() {
     let waited = second_space_wait(false).await;
-    assert!(waited < Duration::from_millis(500), "waited {waited:?}");
+    assert!(waited < AT_ONCE, "waited {waited:?}");
 }
 
 #[tokio::test]
 async fn a_second_space_syncs_at_once_with_a_peer_already_known_despite_a_bootstrap_node() {
     let waited = second_space_wait(true).await;
-    assert!(waited < Duration::from_millis(500), "waited {waited:?}");
+    assert!(waited < AT_ONCE, "waited {waited:?}");
 }

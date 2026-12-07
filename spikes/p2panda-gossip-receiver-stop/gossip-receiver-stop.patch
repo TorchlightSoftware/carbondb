@@ -1,20 +1,21 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 90fa7eb..390d278 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -9,6 +9,10 @@
+@@ -16,6 +16,7 @@ Highlights are marked with a pancake 🥞
+ ### Fixed
  
- ## Unreleased
+ - core: Compare verifying key bytes, not string [#1639](https://github.com/p2panda/p2panda/pull/1639)
++- net: Stop the gossip receiver actor when its event stream ends, instead of polling the ended stream in a loop [#PR](https://github.com/p2panda/p2panda/pull/PR)
  
-+### Fixed
-+
-+- net: Stop the gossip receiver actor when its event stream ends, instead of polling the ended stream and panicking [#PR](https://github.com/p2panda/p2panda/pull/PR)
-+
- ## [0.8.1] - 13/11/2026
+ ## [0.8.2] - 25/11/2026
  
- ### Changed
+diff --git a/p2panda-net/src/gossip/actors/receiver.rs b/p2panda-net/src/gossip/actors/receiver.rs
+index 6d2c9c3..116cb0e 100644
 --- a/p2panda-net/src/gossip/actors/receiver.rs
 +++ b/p2panda-net/src/gossip/actors/receiver.rs
-@@ -6,7 +6,7 @@
- use iroh_gossip::api::GossipReceiver as IrohGossipReceiver;
+@@ -6,7 +6,7 @@ use futures_util::StreamExt;
+ use iroh_gossip::GossipReceiver as IrohGossipReceiver;
  use ractor::thread_local::ThreadLocalActor;
  use ractor::{ActorProcessingErr, ActorRef};
 -use tracing::error;
@@ -22,7 +23,7 @@
  
  use crate::gossip::actors::session::ToGossipSession;
  
-@@ -84,19 +84,23 @@
+@@ -84,19 +84,23 @@ impl ThreadLocalActor for GossipReceiver {
                  let _ = myself.cast(ToGossipReceiver::WaitForEvent);
              }
              ToGossipReceiver::WaitForEvent => {
@@ -52,7 +53,7 @@
                      }
                  }
  
-@@ -108,3 +112,162 @@
+@@ -108,3 +112,162 @@ impl ThreadLocalActor for GossipReceiver {
          Ok(())
      }
  }
@@ -61,7 +62,7 @@
 +mod tests {
 +    use std::time::Duration;
 +
-+    use iroh_gossip::net::Gossip as IrohGossip;
++    use iroh_gossip::Gossip as IrohGossip;
 +    use p2panda_core::Topic;
 +    use p2panda_core::test_utils::setup_logging;
 +    use ractor::thread_local::{ThreadLocalActor, ThreadLocalActorSpawner};

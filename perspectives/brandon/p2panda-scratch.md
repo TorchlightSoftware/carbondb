@@ -892,3 +892,81 @@ So we could offer a pull request for topic 11, but would have to create an issue
 
 ---
 
+  The commits carry the Claude co-author and session lines; amend them before pushing if you don't want those in a public PR.
+
+Can you update your system CLAUDE.md to tell yourself not to include yourself as a co-author, and to always look at the commit history and write commit messages in a format consistent with historical commits on the project?
+
+Then ammend the commits.
+
+  CarbonDB's network id now has one definition, network_id()
+
+Good.  Thank you.
+
+  What's still missing is a reproduction in p2panda's own terms that shows why
+
+  CarbonDB triggers the discovery gap in a way I haven't identified. One candidate: the laptop subscribes to the personal channel before the phone has added it as a member.
+
+Do the necessary steps to get clear on this.  Don't stop until you know.
+
+  The first join of a new device takes 7–9 s whether or not the check-in is applied. That's the largest remaining cost in the flow, and it's a separate problem.
+
+Make a separate topic for that.
+
+  CarbonDB's tests can't show p2panda's tracing. There's no tracing subscriber
+
+I think what you're telling me is that turning on trace just prints to STDOUT?  So... 1) can you run it in a separate process and intercept STDOUT?  2) should we submit a pull request for a trace subscriber?
+
+Do you need to change p2panda core for 2?  Your opt-in tracing subscriber comment makes it seem like maybe you don't need that?  In that case I'm not sure what you're complaining about and why you haven't already done this?
+
+  Decide whether CarbonDB carries the check-in now through a [patch.crates-io] on the fork branch
+
+Yes, do that.
+
+---
+
+    My copies of the p2panda source shared one cargo build folder. Cargo silently reused the check-in build for the "main" runs, so I was comparing the check-in against itself.
+
+Update the CLAUDE.md project file with a note so you don't make this mistake again.  It seems like you could also just clean the build between branch swaps?
+
+---
+
+on discovery-check-in branch:
+
+    walker_ref: Option<ActorRef<ToDiscoveryWalker>>
+
+Why did this change to Option<>?  Is it necessary?  Will it cause pushback from the maintainers?  Obviously this causes downstream consequences for every piece of code that interacts with it...
+
+    ToDiscoveryManager::CheckIn
+
+It looks like you created your own Manager abstraction, and now forward to that instead of having the logic inline?  Or did you just create a new function in an existing abstraction?
+
+I thought this pull request was originally supposed to be a one line change?  It's quite a bit more than that now, and that increases the effort required to review it, and decreases the likelihood that it gets accepted without resistance.  That doesn't make it wrong, but I'd like you to justify why it expanded in scope.
+
+---
+
+    A check-in session isn't part of any walk, so there's no walker to tell
+
+Can you just hand it back an empty walker?
+
+---
+
+Subscribing to a topic only reset the random walkers, so a node we already know and share the new topic with learned about it whenever a walker happened to reach it next. A reset walk starts at a bootstrap node, and a reset is missed by any walker not waiting in its backoff, so this could take several seconds.
+
+With this patch the discovery manager also runs a session at once with every reachable, non-stale node in its address book whenever its own topics grow. These sessions are not part of a walk, so they don't continue one when they end.
+
+---
+
+When a node's topics grow, the discovery manager now runs a session
+at once with every reachable, non-stale node in its address book.
+These sessions don't trigger any new walks.
+
+Before, we were waiting for discovery even if one or more nodes was already in our address book.  This would often introduce 10-20 seconds of unnecessary latency.
+
+---
+
+    The next issue to submit is the discovery check-in: "ISSUE: A node that starts holding a space should sync at once with the peers it already knows"
+
+No, I already submitted that, and I want you to talk about the next one.
+
+---
+
