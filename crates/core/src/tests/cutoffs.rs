@@ -42,7 +42,12 @@ fn making(sent: Sent, name: &str, input: Value, output: Value) -> Sent {
 
 // The room's origin, managed by alice and bob.
 fn origin() -> Sent {
-  sent(1, ("alice", "a1", 0), "POST [channel]/origin", json!({"kind": "team", "name": "Room", "manage": ["alice", "bob"]}))
+  managed_by(&["alice", "bob"])
+}
+
+// The room's origin, managed by these identities.
+fn managed_by(manage: &[&str]) -> Sent {
+  sent(1, ("alice", "a1", 0), "POST [channel]/origin", json!({"kind": "team", "name": "Room", "manage": manage}))
 }
 
 // Alice welcomes bob into the room.
@@ -158,6 +163,17 @@ fn of_two_managers_removing_each_other_the_later_removal_wins_whatever_order_the
     json!(["seen"]),
     json!([]),
   );
+}
+
+// Two managers removing the same member concurrently, each having seen
+// its log up to a different op: the earlier in the shared order sets the
+// cutoff, and the later finds it no longer a member and cuts off nothing.
+#[test]
+fn of_two_managers_removing_the_same_member_the_earlier_removal_decides_which_of_its_ops_stay_whatever_order_they_arrive_in() {
+  let bob = |seq| ("bob", "b1", seq);
+  let ops = |alice_at, dave_at| [managed_by(&["alice", "bob", "dave"]), note(10, bob(0), "seen"), note(12, bob(1), "seen by dave"), removal(alice_at, ("alice", "a1", 1), 0), removal(dave_at, ("dave", "d1", 0), 1), note(30, bob(2), "after")];
+  settles("alice removes bob first", &ops(20, 21), json!(["seen"]), json!([]));
+  settles("dave removes bob first", &ops(21, 20), json!(["seen", "seen by dave"]), json!([]));
 }
 
 #[test]

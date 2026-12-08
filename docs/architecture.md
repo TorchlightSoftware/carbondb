@@ -203,6 +203,7 @@ A manager removes a member (`DELETE [channel]/members/:identity`), a member leav
 - **Revoking cuts off one device for good.** The identity's list records the revocation, so the device acts for the identity nowhere again, and each channel the identity holds on the revoking device gets a cutoff of its own. The list never names those channels, which would reveal them to anyone who knows the identity. A device re-added comes back under a new key.
 - **Welcoming the identity again ends a removal** from the welcome's place on, never a revocation.
 - **A removal refused on its merits cuts off nothing,** and one not yet decided counts. So of two managers removing each other at once, the one later in the shared order wins on every replica: the earlier is decided while the later is still undecided, and counts against it.
+- **Of two managers removing the same member at once, the earlier in the shared order decides.** Its remover's view of the member's log sets the cutoff; the later finds the identity no longer a member, is refused on its merits, and cuts off nothing. So the ops only the later remover had seen are refused, and which view wins follows the ops' times, which each device states for itself.
 - **p2panda follows.** A device of a manager of the channel takes the devices cut off out of the channel's space, as it adds members' devices ([sync.md](sync.md#which-devices-hold-which-channels)). A device it does not know of yet cannot be taken out, but its ops are refused all the same.
 
 ### Cutoffs
