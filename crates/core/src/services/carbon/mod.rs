@@ -47,7 +47,9 @@ pub fn service() -> Service {
     quota: crate::services::quota::DEFAULT_QUOTA,
     // The core's own calls, into the builtins and the stores it creates, which call nothing back.
     calls: vec![],
-    timeouts: crate::services::Timeouts::default(),
+    // Creating a channel's space waits for the identity's node to start, as
+    // long as the builtins give their own p2panda effects.
+    timeouts: crate::services::Timeouts::default().with("create", std::time::Duration::from_millis(2000)),
     always: vec![],
     health: None,
     startup: crate::services::DEFAULT_STARTUP_TIMEOUT,

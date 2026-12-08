@@ -66,6 +66,20 @@ fn a_failed_carbon_op_stops_following_the_p2panda_spaces_it_created() {
 
 // A message as it would arrive on a space of alice's, made by `device` for
 // alice at `time`, from the p2panda author given; `n` names its operation.
+// Founding waits on the identity's node starting, inside `[@carbon]`'s
+// `create` effect, which has as long as the builtins' p2panda effects.
+#[test]
+fn founding_waits_for_its_node_to_start_longer_than_a_default_effect_timeout() {
+  use crate::testing::{later, until};
+  let (_directory, carbon, timers) = crate::testing::syncing_timed("mode = \"ref\"\nmdns = \"off\"");
+  let input = json!({"slug": "alice", "device": "Pixel9", "services": []});
+  let founded = later(|answer| carbon.call(None, None, "POST [@carbon]/identity", input, answer));
+  until(|| !timers.delays().is_empty());
+  timers.pass(std::time::Duration::from_millis(500));
+  until(|| founded.borrow().is_some());
+  assert!(founded.borrow_mut().take().unwrap().is_ok(), "the node's start fits within create's time");
+}
+
 fn message(space: &str, identity: &crate::Identity, device: &str, author: &str, time: u64, n: u8) -> crate::nodes::spaces::Arrival {
   let actor = Actor { identity: Some(identity.id.clone()), device: Some(device.to_string()) };
   let call = <crate::Call as Routing>::from_key("POST [notes]/run").unwrap();
