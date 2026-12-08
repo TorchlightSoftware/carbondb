@@ -13,15 +13,21 @@ use iroh_relay::server::{RelayConfig, Server, ServerConfig};
 
 use super::*;
 use crate::nodes::{network_id, runtime};
-use crate::testing::{awaited, found, on, on_awaited, register_script, syncing, texts, until_within};
+use crate::testing::{CHAT, add, awaited, found, on, on_awaited, syncing, until_within};
 
 // How long two devices may take to find each other and sync.
 const NETWORK: Duration = Duration::from_secs(60);
 
-// The texts of a channel's `[chat]` on a device, once it holds it.
-fn chat(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
-  let read = || -> crate::Result<Value> { carbon.read_tables(&carbon.named(channel, "chat")?, texts) };
-  read().map(|texts| texts.as_array().unwrap().iter().map(|text| text.as_str().unwrap().to_string()).collect()).unwrap_or_default()
+// The texts of a channel's `[chat]` messages on a device, in the order they
+// were sent, as an identity there reads them, once the device holds it.
+fn chat(carbon: &Rc<crate::Carbon>, channel: &str, reader: &crate::Identity) -> Vec<String> {
+  let messages = on(carbon, channel, reader, "GET [chat]/messages", Value::Null).unwrap_or_default();
+  messages.as_array().into_iter().flatten().map(|message| message["text"].as_str().unwrap().to_string()).collect()
+}
+
+// Post a message to a channel's `[chat]`, as an identity on a device.
+fn say(carbon: &Rc<crate::Carbon>, channel: &str, writer: &crate::Identity, text: &str) {
+  on_awaited(carbon, channel, writer, "POST [chat]/messages", json!({"text": text})).unwrap();
 }
 
 // The identities a device lists.
@@ -35,8 +41,8 @@ fn identities(carbon: &Rc<crate::Carbon>) -> Value {
 fn flow(sync: &str) {
   let (_first, one) = syncing(sync);
   let (_second, two) = syncing(sync);
-  register_script(&one, "chat", &[]);
-  register_script(&two, "chat", &[]);
+  add(&one, "chat", CHAT).unwrap();
+  add(&two, "chat", CHAT).unwrap();
 
   // Device 1 founds alice; device 2 asks to join, showing a code, which device 1 scans.
   let alice = found(&one, "alice", &[]);
@@ -52,10 +58,10 @@ fn flow(sync: &str) {
 
   // Alice adds [chat] to her personal channel, and each device's message reaches the other.
   on_awaited(&one, &alice.personal, &alice, "POST [@carbon]/services", json!({"name": "chat"})).unwrap();
-  on_awaited(&one, &alice.personal, &alice, "POST [chat]/run", json!({"do": [{"insert": "from the phone"}]})).unwrap();
-  until_within(NETWORK, || chat(&two, &laptop.personal) == ["from the phone"]);
-  on_awaited(&two, &laptop.personal, &laptop, "POST [chat]/run", json!({"do": [{"insert": "from the laptop"}]})).unwrap();
-  until_within(NETWORK, || chat(&one, &alice.personal) == ["from the laptop", "from the phone"]);
+  say(&one, &alice.personal, &alice, "from the phone");
+  until_within(NETWORK, || chat(&two, &laptop.personal, &laptop) == ["from the phone"]);
+  say(&two, &laptop.personal, &laptop, "from the laptop");
+  until_within(NETWORK, || chat(&one, &alice.personal, &alice) == ["from the phone", "from the laptop"]);
 }
 
 // An iroh relay on localhost, serving plain HTTP, and its URL.
@@ -139,7 +145,7 @@ fn sally_in_alices_room() -> Room {
   let (relay, url) = relay();
   let sync = format!("mode = \"ref\"\nmdns = \"off\"\nrelays = [\"{url}\"]");
   let ((phone_directory, phone), (sallys_directory, sallys), (laptop_directory, laptop)) = (syncing(&sync), syncing(&sync), syncing(&sync));
-  [&phone, &sallys, &laptop].iter().for_each(|carbon| register_script(carbon, "chat", &[]));
+  [&phone, &sallys, &laptop].iter().for_each(|carbon| add(carbon, "chat", CHAT).unwrap());
   let alice = found(&phone, "alice", &[]);
   let sally = found(&sallys, "sally", &[]);
   let room = chat_channel(&phone, &alice, "Room");
@@ -163,13 +169,13 @@ fn identities_join_channels_both_ways_and_a_members_new_device_follows_its_list(
   let at = sally_in_alices_room();
   let Room { phone, sallys, laptop, alice, sally, room, .. } = &at;
   assert_eq!(on(phone, room, alice, "GET [channel]/invitations", Value::Null).unwrap(), json!([]), "an accepted invitation is spent");
-  on_awaited(sallys, room, sally, "POST [chat]/run", json!({"do": [{"insert": "from sally"}]})).unwrap();
-  until_within(NETWORK, || chat(phone, room) == ["from sally"]);
+  say(sallys, room, sally, "from sally");
+  until_within(NETWORK, || chat(phone, room, alice) == ["from sally"]);
 
   // Sally's laptop joins the room as her list comes to name it.
   let sallys_laptop = sallys_laptop(&at);
-  on_awaited(laptop, room, &sallys_laptop, "POST [chat]/run", json!({"do": [{"insert": "from sally's laptop"}]})).unwrap();
-  until_within(NETWORK, || chat(phone, room) == ["from sally", "from sally's laptop"]);
+  say(laptop, room, &sallys_laptop, "from sally's laptop");
+  until_within(NETWORK, || chat(phone, room, alice) == ["from sally", "from sally's laptop"]);
 
   // Sally asks to join alice's desk, showing a code, which alice scans to welcome her.
   let desk = chat_channel(phone, alice, "Desk");

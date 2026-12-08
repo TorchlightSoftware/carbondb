@@ -1,0 +1,7 @@
+a22e83dbfe7651b80454686c7aa82dfb46c42d4830e29e5989126e913cfabc5d
+packages/services/chat/src
+packages/services/chat/migrations
+packages/services/chat/service.toml
+packages/carbondb/src/service
+packages/carbondb/src/build.js
+crates/service-bindings/wit

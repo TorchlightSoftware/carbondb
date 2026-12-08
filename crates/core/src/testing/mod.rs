@@ -86,6 +86,9 @@ fn show_traces() {
 // The core's test fixture `[probe]`, a Rust component that reports what it sees of its host.
 pub const PROBE: &[u8] = include_bytes!("../../fixtures/probe.wasm");
 
+// The `[chat]` package, packages/services/chat as `scripts/build-components` built it.
+pub const CHAT: &[u8] = include_bytes!("../../fixtures/chat.wasm");
+
 // A package's bytes with a custom section of its own appended, so its version
 // is new and this process compiles it afresh.
 pub fn afresh(bytes: &[u8]) -> Vec<u8> {

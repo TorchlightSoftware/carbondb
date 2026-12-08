@@ -4,7 +4,7 @@
 use super::*;
 use crate::testing::{PROBE, add, afresh, later, probed, until};
 use crate::wasm::{self, Package};
-use carbondb_service_bindings::manifest::sources;
+use carbondb_service_bindings::manifest::sources_unchanged;
 use std::path::Path;
 
 
@@ -12,14 +12,20 @@ fn probe(carbon: &Rc<crate::Carbon>, identity: &crate::Identity, key: &str, inpu
   on(carbon, &identity.personal, identity, key, input)
 }
 
+// Each committed package's `.source` holds the hash of the sources it was
+// built from, then those sources, as `scripts/build-components` recorded them.
 #[test]
 fn every_committed_component_was_built_from_its_sources_as_they_are() {
   let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-  let bindings = [root.join("crates/service-bindings/src"), root.join("crates/service-bindings/wit")];
-  for (name, directory) in [("channel", "builtins"), ("identity", "builtins"), ("list", "builtins"), ("probe", "fixtures")] {
-    let roots: Vec<_> = std::iter::once(root.join("crates/services").join(name)).chain(bindings.iter().cloned()).collect();
-    let built = std::fs::read_to_string(root.join("crates/core").join(directory).join(format!("{name}.source"))).unwrap();
-    assert_eq!(built.trim(), sources(&roots).unwrap(), "{name} is stale: run scripts/build-components");
+  let committed: Vec<_> = ["builtins", "fixtures"]
+    .iter()
+    .flat_map(|directory| std::fs::read_dir(root.join("crates/core").join(directory)).unwrap())
+    .map(|entry| entry.unwrap().path())
+    .filter(|path| path.extension().is_some_and(|extension| extension == "source"))
+    .collect();
+  assert_eq!(committed.len(), 5, "channel, identity, list, probe and chat");
+  for source in committed {
+    assert!(sources_unchanged(&source, &root).unwrap(), "{} is stale: run scripts/build-components", source.display());
   }
 }
 

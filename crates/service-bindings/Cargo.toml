@@ -36,3 +36,7 @@ tempfile = "3"
 [[bin]]
 name = "carbondb-package"
 required-features = ["manifest"]
+
+[[bin]]
+name = "carbondb-sources"
+required-features = ["manifest"]

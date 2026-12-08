@@ -98,7 +98,7 @@ The interface is in [packages/carbondb/README.md](packages/carbondb/README.md); 
 
 ### Development
 
-`npm test` runs everything: the Rust tests, a native build, the JS services built into components, and the JS and end-to-end tests. It needs Rust and Node 22. After changing a builtin service or ServiceBindings, `scripts/build-components` rebuilds the committed components; it needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
+`npm test` runs everything: the Rust tests, a native build, the JS services built into components, and the JS and end-to-end tests. It needs Rust and Node 22. After changing a builtin service, ServiceBindings or the `[chat]` package, `scripts/build-components` rebuilds the committed components; it needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`), and Node to rebuild `[chat]`.
 
 ## Repository
 

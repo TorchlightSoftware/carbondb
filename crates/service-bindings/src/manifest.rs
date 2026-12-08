@@ -147,11 +147,15 @@ fn gather(root: &Path, directory: &Path, found: &mut Vec<String>) -> Result<(), 
 }
 
 // The hash of a directory's files: the BLAKE3 hash of each, its path and its
-// bytes, in path order.
+// bytes, in path order. A root that is a file is hashed as that one file, by its name.
 pub fn version(root: &Path) -> Result<String, String> {
+  let (directory, files) = match root.is_file() {
+    true => (root.parent().unwrap_or(Path::new("")), vec![root.file_name().unwrap_or_default().to_string_lossy().into_owned()]),
+    false => (root, files(root)?),
+  };
   let mut hasher = blake3::Hasher::new();
-  for file in files(root)? {
-    let bytes = std::fs::read(root.join(&file)).map_err(|error| format!("Cannot read {file}: {error}"))?;
+  for file in files {
+    let bytes = std::fs::read(directory.join(&file)).map_err(|error| format!("Cannot read {file}: {error}"))?;
     for part in [file.as_bytes(), &bytes] {
       hasher.update(&(part.len() as u64).to_le_bytes());
       hasher.update(part);
@@ -160,11 +164,30 @@ pub fn version(root: &Path) -> Result<String, String> {
   Ok(to_hex(hasher.finalize().as_bytes()))
 }
 
-// The hash of several directories' files: of the sources a package was built
-// from, such as a service and the bindings it builds with.
+// The hash of several directories' and files' contents: of the sources a
+// package was built from, such as a service and the bindings it builds with.
 pub fn sources(roots: &[impl AsRef<Path>]) -> Result<String, String> {
   let versions = roots.iter().map(|root| version(root.as_ref())).collect::<Result<Vec<_>, _>>()?;
   Ok(to_hex(blake3::hash(versions.join("\n").as_bytes()).as_bytes()))
+}
+
+// Record beside a package the hash of the sources it was built from, then
+// each source on a line of its own, as `<package>.source`, so a check can
+// hash them again and tell when a committed package is stale.
+pub fn record_sources(package: &Path, roots: &[impl AsRef<Path>]) -> Result<(), String> {
+  let path = package.with_extension("source");
+  let listed: Vec<String> = roots.iter().map(|root| root.as_ref().display().to_string()).collect();
+  std::fs::write(&path, format!("{}\n{}\n", sources(roots)?, listed.join("\n"))).map_err(|error| format!("Cannot write {}: {error}", path.display()))
+}
+
+// Whether the sources a package's `.source` lists, found from `base`, still
+// hash to what it recorded: false once one changed, and the package is stale.
+pub fn sources_unchanged(package: &Path, base: &Path) -> Result<bool, String> {
+  let path = package.with_extension("source");
+  let recorded = std::fs::read_to_string(&path).map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
+  let (hash, roots) = recorded.split_once('\n').ok_or_else(|| format!("{} records no sources", path.display()))?;
+  let roots: Vec<_> = roots.lines().map(|root| base.join(root)).collect();
+  Ok(hash == sources(&roots)?)
 }
 
 #[cfg(test)]
@@ -234,5 +257,27 @@ mod tests {
     assert_eq!(before, version(root.path()).unwrap());
     write("migrations/0001_create.sql", "CREATE TABLE b (id TEXT PRIMARY KEY) WITHOUT ROWID");
     assert_ne!(before, version(root.path()).unwrap());
+  }
+
+  // A package built from a directory and a file beside it, as a JS service's
+  // `src/` and its `service.toml`, whose directory also holds the build.
+  #[test]
+  fn sources_hash_files_as_well_as_directories() {
+    let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-data");
+    std::fs::create_dir_all(&test_data).unwrap();
+    let root = tempfile::tempdir_in(test_data).unwrap();
+    let write = |path: &str, text: &str| {
+      let path = root.path().join(path);
+      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+      std::fs::write(path, text).unwrap();
+    };
+    write("src/index.js", "export {}");
+    write("service.toml", "name = \"chat\"\n");
+    let roots = [root.path().join("src"), root.path().join("service.toml")];
+    let before = sources(&roots).unwrap();
+    write("chat.wasm", "built");
+    assert_eq!(before, sources(&roots).unwrap(), "only the roots count");
+    write("service.toml", "name = \"chat\"\nquota = 50\n");
+    assert_ne!(before, sources(&roots).unwrap());
   }
 }

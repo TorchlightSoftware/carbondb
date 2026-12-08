@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use carbondb_service_bindings::manifest::{Manifest, sources};
+use carbondb_service_bindings::manifest::{Manifest, record_sources};
 use carbondb_service_bindings::package::embed;
 
 fn main() {
@@ -31,7 +31,7 @@ fn package(component: &Path, service: &Path, out: &Path, others: &[String]) -> R
   let bytes = std::fs::read(component).map_err(|error| format!("Cannot read {}: {error}", component.display()))?;
   write(out, &embed(&bytes, &manifest)?)?;
   let roots: Vec<PathBuf> = std::iter::once(service.to_path_buf()).chain(others.iter().map(PathBuf::from)).collect();
-  write(&out.with_extension("source"), format!("{}\n", sources(&roots)?).as_bytes())
+  record_sources(out, &roots)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
