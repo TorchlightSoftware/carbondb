@@ -2,8 +2,9 @@
 //! or goes backwards on this device, and every time it gives is later than
 //! every op this device has received, so an op always sorts after every op its
 //! author had seen. The shared order is therefore one consistent flattening of
-//! the causal order p2panda delivers ops in, and `time` stays one millisecond
-//! integer that handlers store as a timestamp.
+//! the causal order, whatever order ops arrive in (p2panda orders only each
+//! author's own log), and `time` stays one millisecond integer that handlers
+//! store as a timestamp.
 //!
 //! A received op's time is admitted before the clock takes it in. A time no
 //! device could have made is refused for good, the same on every replica. A

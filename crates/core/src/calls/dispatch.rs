@@ -170,18 +170,18 @@ impl Carbon {
     }
   }
 
-  // Log a row another device sent, then apply what is pending. A store
-  // that cannot point to it stops, and takes it up when resumed.
+  // Log a row another device sent, then apply what is pending, now or with
+  // the channel's frame (`crate::nodes::frames`). A store that cannot point
+  // to it stops, and takes it up when resumed.
   pub(crate) fn log(self: &Rc<Self>, space: &Rc<ServiceStore>, row: LogRow) {
-    match point(space, &row) {
-      Ok(()) => {
-        if row.effects.as_deref().is_some_and(access::carried) {
-          self.access_changed(&space.channel);
-        }
-        self.drain(space)
-      }
-      Err(error) => self.stop(space, error),
+    if let Err(error) = point(space, &row) {
+      return self.stop(space, error);
     }
+    let access_changed = row.effects.as_deref().is_some_and(access::carried);
+    if access_changed {
+      space.channel.access_changed();
+    }
+    self.run_received(space, access_changed)
   }
 
   // Apply a space's pending ops in turn, until one is still applying, none is

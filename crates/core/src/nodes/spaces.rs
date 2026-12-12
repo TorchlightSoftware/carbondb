@@ -7,8 +7,9 @@
 //! what arrives on it reaches the core's thread, which acknowledges each
 //! message once it has dealt with it (`crate::nodes::receive`), with each
 //! sync session with another device as it starts and ends, in the order
-//! p2panda gave them (`crate::nodes::revocations`); and this device's applied
-//! ops are published to it from the op log (`publish`).
+//! p2panda gave them, which frames what a sync brings (`crate::nodes::frames`)
+//! and lets revocations go on (`crate::nodes::revocations`); and this
+//! device's applied ops are published to it from the op log (`publish`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -29,6 +30,7 @@ use crate::error::{Result, bad_request, internal};
 use crate::hash::to_hex;
 use crate::channels::channel::held_in;
 use crate::ops::oplog::LogRow;
+use super::frames::Frame;
 use super::revocations::Revoking;
 
 // A channel's p2panda space, as the core holds it: the space, the
@@ -49,6 +51,8 @@ pub(crate) struct Followed {
   pub(crate) changing: RefCell<HashSet<String>>,
   // The revocations this device is about to record here, by the device revoked (`crate::nodes::revocations`).
   pub(crate) revoking: RefCell<HashMap<String, Revoking>>,
+  // What the syncs catching up now bring, waiting to run together (`crate::nodes::frames`).
+  pub(crate) frame: RefCell<Frame>,
 }
 
 // A message held unacknowledged, and whether it fails once held too long, its device still unlisted.
@@ -137,10 +141,16 @@ impl Carbon {
         let Some(carbon) = carbon.upgrade() else { return };
         match from {
           FromSpace::Arrived(arrival) => carbon.arrived(*arrival),
-          FromSpace::Synced(session) => carbon.synced(session),
+          FromSpace::Synced(sync) => carbon.sync_changed(sync),
         }
       }
     }));
+  }
+
+  // A sync of a followed space started or ended: its frame, and the revocations waiting on a sync, go on.
+  pub(crate) fn sync_changed(self: &Rc<Self>, sync: SyncSession) {
+    self.frame_synced(&sync);
+    self.synced(sync);
   }
 
   // A channel's p2panda space, when this device follows it.
@@ -214,7 +224,7 @@ impl Carbon {
   // on the nodes' runtime, which acknowledges each message when the core says.
   fn follow(self: &Rc<Self>, space: &str, identity: &str, device: &str, joined: Space<LogRow>, subscription: p2panda::spaces::SpaceSubscription<LogRow>) {
     let (acks, acking) = unbounded_channel();
-    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default() });
+    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default(), frame: RefCell::default() });
     self.nodes.spaces.followed.borrow_mut().insert(space.to_string(), followed);
     super::runtime().spawn(forward(space.to_string(), subscription, self.nodes.spaces.arrivals.clone(), acking));
     self.publish(space);

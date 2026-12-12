@@ -139,6 +139,7 @@ struct NewChannel {
   slug: Option<String>,
   #[serde(default)]
   cascade: Vec<String>,
+  frame_ms: Option<u64>,
 }
 
 fn default_kind() -> String {
@@ -161,7 +162,7 @@ pub fn add_channel(call: Rc<ServiceCall>) {
       Err(error) => return settle(&caller, Err(error)),
     };
     let reference = json!({"channel": created, "kind": request.kind, "name": request.name, "slug": request.slug, "cascade": request.cascade});
-    let origin = Step { space: created, actor: caller.actor.clone(), key: "POST [channel]/origin", input: json!({"kind": request.kind, "name": request.name, "manage": request.manage.unwrap_or_else(|| vec![identity])}) };
+    let origin = Step { space: created, actor: caller.actor.clone(), key: "POST [channel]/origin", input: json!({"kind": request.kind, "name": request.name, "manage": request.manage.unwrap_or_else(|| vec![identity]), "frame_ms": request.frame_ms}) };
     let answering = Rc::clone(&caller);
     HandlerContext::callsync(Rc::clone(&caller), "POST [channel]/ref", reference, Box::new(move |referred| match referred {
       Ok(referred) => {

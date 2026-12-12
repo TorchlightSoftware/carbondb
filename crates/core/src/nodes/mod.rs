@@ -4,7 +4,8 @@
 //! unlinkable. The key names it from the moment it is made, before a device
 //! joining an identity knows which. A node runs whenever its identity is listed in the
 //! system database and the device syncs at all. Each channel the identity
-//! holds is one p2panda space its node follows (`spaces`), and each list it
+//! holds is one p2panda space its node follows (`spaces`), what each sync of
+//! it brings applying as one frame (`frames`), and each list it
 //! reads a p2panda stream (`lists`): its own identity's, and those of the
 //! identities it meets in its channels. Devices join identities, and
 //! identities channels, by pairing (`pairing`), and leave them, or have a
@@ -18,6 +19,7 @@
 //! awaiting it, the way any other thread's work wakes the core.
 
 pub mod codes;
+pub(crate) mod frames;
 pub(crate) mod lists;
 mod load;
 mod members;

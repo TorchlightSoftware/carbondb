@@ -48,7 +48,15 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# Dev and test builds keep only file and line for backtraces, not full debug
+# info, which made each test binary over a gigabyte; set `debug = true` here
+# for a while to step through with a debugger.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies build optimized even in dev and test builds: compiling and
 # instantiating components in an unoptimized wasmtime makes every test slow.
+# They keep no debug info.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false

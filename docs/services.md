@@ -47,7 +47,7 @@ A builtin service that manages cryptographic identities and system calls. On the
 | `POST [@carbon]/request` | | `{code, device, expires}`: on the system handle, this device asks to join an identity under a new key pair, and the code shows it, for a device already in the identity to scan with `POST [identity]/welcome`. Once welcomed, this device records the identity and loads it ([docs/sync.md](sync.md#joining)); single-node, `501 SINGLE_NODE` |
 | `POST [@carbon]/accept` | `code` | `{device, expires}`: on the system handle, this device accepts an invitation `POST [identity]/invite` made, under a new key pair, asking the device that made it; single-node, `501 SINGLE_NODE` |
 | `DELETE [@carbon]/requests/:device` | | `{}`: this device stops asking to join an identity |
-| `POST [@carbon]/channel` | `kind`, `name`, `manage` (default: you), `slug`, `cascade` | `{channel, kind, name, slug, cascade}`: a new channel inside this one, which this one points to |
+| `POST [@carbon]/channel` | `kind`, `name`, `manage` (default: you), `slug`, `cascade`, `frame_ms` | `{channel, kind, name, slug, cascade}`: a new channel inside this one, which this one points to; `frame_ms` sets its frame limit, as `PUT [channel]/frame` does |
 | `POST [@carbon]/services` | `name`, `package` (default: the name) | `{name, service, version}`: a new service running the package, named `[name]` in this channel |
 | `GET [@carbon]/identities` | | `[{slug, id, channel, personal, device}]`: the identities on this device |
 | `GET [@carbon]/status` | `service` (optional) | `{name, access, sync, peers, state}` for a service, and `error` once stopped; for the channel, its own `state` and also `services: [{name, access, sync, state}]`. `state` is `initializing`, `idle`, `applying` or `stopped`. `access` is the acting identity's. `sync` is always `off` and `peers` always empty for now, whether or not this device syncs |
@@ -108,7 +108,8 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 
 | Call | Input | Output |
 |---|---|---|
-| `GET [channel]/origin` | | `{kind, name, manage}`: what the channel is, written when it was created |
+| `GET [channel]/origin` | | `{kind, name, manage, frame_ms}`: what the channel is, written when it was created; `frame_ms` only once set |
+| `PUT [channel]/frame` | `frame_ms` | `{frame_ms}`: the channel's frame limit, from 1 to 1000 ms, how long at most what a sync brings waits before it applies ([sync.md](sync.md#receiving)); 200 ms when none is set. Needs `manage` |
 | `POST [channel]/seal` | | `{sealed: true}`: the channel refuses every later POST |
 | `POST [channel]/services` | `name`, `space`, `package`, `version`, `calls`, `signature` | `{name, service, version}`: names a service `[@carbon]` created, with the services it calls; only with the op's device key's signature over what it names, which only `[@carbon]` makes; a 409 when its calls would close a cycle among the channel's services ([architecture.md](architecture.md#calls-between-services)) |
 | `GET [channel]/services` | | `[{name, service, package, version, calls}]` |

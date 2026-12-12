@@ -81,10 +81,7 @@ fn founding_waits_for_its_node_to_start_longer_than_a_default_effect_timeout() {
 // A message as it would arrive on a space of alice's, made by `device` for
 // alice at `time`, from the p2panda author given; `n` names its operation.
 fn message(space: &str, identity: &crate::Identity, device: &str, author: &str, time: u64, n: u8) -> crate::nodes::spaces::Arrival {
-  let actor = Actor { identity: Some(identity.id.clone()), device: Some(device.to_string()) };
-  let call = <crate::Call as Routing>::from_key("POST [notes]/run").unwrap();
-  let op = crate::ops::op::stamp(&actor, &call, &json!({"do": [{"insert": format!("note {n}")}]}), "notes-v1", time);
-  crate::nodes::spaces::Arrival { space: space.to_string(), operation: p2panda::Hash::digest([n]), author: author.to_string(), seq: u64::from(n), row: oplog::LogRow::new(op), own: false, signed: "{}".into() }
+  crate::testing::arrival(space, identity, (device, author), time, n, json!([{"insert": format!("note {n}")}]))
 }
 
 // The same message with its input changed after it was stamped.

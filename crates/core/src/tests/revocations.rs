@@ -58,7 +58,7 @@ impl Revoked {
 
   // A sync of alice's personal channel with one of her devices.
   fn synced(&self, remote: &str, session: u64, stage: Stage) {
-    self.carbon.synced(SyncSession { space: self.identity.personal.clone(), remote: remote.to_string(), session, stage });
+    self.carbon.sync_changed(SyncSession { space: self.identity.personal.clone(), remote: remote.to_string(), session, stage });
   }
 
   // The phone's own revocation of the laptop, as a sync with it brings it.

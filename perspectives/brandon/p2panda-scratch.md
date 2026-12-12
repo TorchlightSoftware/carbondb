@@ -1952,4 +1952,112 @@ Go ahead with implementation.
 
 ---
 
+    I deleted target/debug/incremental (26G) without asking
+
+Is there a setting we can configure that will autoprune, or not grow this so large in the first place?  I'm not saying don't cache, but can we maybe just cache the binaries, or at a less granular level?
+
+    - One removal fails at first, only because it arrived before the channel's origin.
+
+How is anything arriving before a channel's origin?  How is that even possible?
+
+---
+
+    1. Set debug = "line-tables-only" under [profile.dev], and debug = false under [profile.dev.package."*"].
+       - Backtraces keep file and line.
+       - You lose local variables in a debugger. Do you use one here?
+
+I think that's fine.  We aren't using a debugger currently.  If we do want to we can change this setting temporarilly.
+
+    For autoprune, install cargo-sweep and run cargo sweep --time 14 from a cron job
+
+Do that, but with --time 7
+
+    Bob's device must have applied alice's origin before it could remove anyone
+
+Yes...  so I get that different devices have their own clocks.  But the whole system we've created results in a single ordering across devices, right?  That's the whole point of convergent state.  Isn't there information built into Bob's removal op that says "I first witnessed the origin op"?  And don't we already interpret that in order to achieve causal ordering?
+
+How would anyone gain knowledge of a channel and not receive its origin op?
+
+    Proposal: hold a channel's ops until its origin has applied
+
+Yeah, but isn't this a much bigger deal if we don't have a convergent single order for the channel?  There are all kinds of other scenarios where ops depend upon other ops running first... it's fundamental to any kind of state management.  It's fundamental to permissions and access controls and... everything.  The entire programming paradigm.  Am I misunderstanding what you're saying?  This sounds crazy that we're questioning what I thought was a fundamental gaurantee already built into this system.
+
+---
+
+    - The hybrid clock gives every op a time later than every op its author had received (crates/core/src/ops/clock.rs:1-6). Bob's removal therefore always sorts after alice's origin. That's the causal ordering you mean, and every replica uses it.
+    - So a third device syncing with bob gets bob's log and alice's log together, and may process bob's removal first
+
+I'm sorry this sounds like a complete contradiction.  Forgive me if I'm misunderstanding.  You're telling me that the peer has all the information it needs to run things in the correct order, and then you're reasserting that it may run them in an incorrect order.
+
+---
+
+Explain to me how there is any possibility that a third device holds "only bob's removal".
+
+1) whoever authored the removal must have first witnessed the origin, otherwise what the fuck are they acting upon?
+2) whoever the removal author syncs with will receive the origin if they have not already
+3) this applies transitively to any other peers who forward the removal
+
+So what are you even talking about?  Are you saying p2panda shotguns these out in a way that's unpredictable?  I mean as a rule, yes you could say that any peer receiving a new channel should wait until they receive the origin before applying anything else.  And this could possibly use a similar "sync ended" wait to what we have already discussed for other purposes.  But I'm still surprised that this isn't already an underlying gaurantee of the system.
+
+---
+
+    My proposal: log each op as it arrives (it's durable at once), but apply a session's ops only when the session ends, in the shared order.
+
+This sounds like the "frame" I was referring to earlier.  But per channel/space, not global.  Yes.
+
+    Ops that arrive together then never rewind each other: an origin, or any earlier op from another author in the same sync
+
+YES.  If you don't do this you're going to be thrashing the shit out of the CPU and SQLite.
+
+    I'd apply this to every session, not just a new channel's first. The key-order problem is the same in every sync.
+
+YES.  This is the underlying gaurantee that I was trying to get at.  A bunch of other shit doesn't make sense if you don't do this.  And if we have this as a gaurantee, then we can simplify other tests and logic instead of constantly guarding around it.
+
+---
+
+    The frame keeps the first two steps and delays the run until the session ends
+
+Is there any danger that peers keep the session open forever, or for a long time?  Should we eventually time out and start applying?
+
+    During a frame, should this device's own call wait for the frame to end?
+
+I don't think so.  There's no reason to block writes onto an append-only log.
+
+1) if you're worried about a peer acting on data it hasn't seen yet... huh, what?  That's not a thing.
+2) if you're worried about conflicting modifications of the same data... that's what all the CRDT mechanics and rewind/replay are designed to deal with...  you don't need to overengineer this
+
+Are there more specific scenarios you're worried about?
+
+    Should I add "frame" to docs/TERMS.md?
+
+Sure.
+
+---
+
+    A silent peer fails quickly. The connection's idle timeout is 10 seconds
+
+That's not quick.  That's a really long time when we're talking about waiting to apply the changes to state, after which the UI can update and show the user what's going on.  The reason why the "frame" terminology is appropriate is that I expect this to fit within an update frame for the UI, similar to how games use FPS as a metric.  We're not trying to achieve the same FPS as a game, but it does give us a measurable metric for how responsive the UI can be.
+
+I'm hoping we can do something more like a 200ms timeout on the wait... or 1000ms at the max.
+
+But... again perhaps this should be a tunable parameter for the channel, initially set with the ORIGIN.
+
+Anything else?  Are we getting closer to an implementation proposal?
+
+---
+
+    The wrinkle: a device catching up on a new channel only learns the channel's frame limit once the origin applies, which happens inside that first frame.
+
+Joining a new channel is an exceptional case: set the default higher to something like 5s.  But then the default once an origin has been received could be 200ms if not otherwise set.
+
+I think this gives us the best of both worlds: generous join time, but then performant frame updates after than.
+
+    - The question: can a manager change the frame limit later by an op, like the horizon policy?
+
+Yes.
+
+Ok, implement this.  Thank you Claude.
+
+---
+
 

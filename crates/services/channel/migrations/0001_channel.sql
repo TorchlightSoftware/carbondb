@@ -1,5 +1,5 @@
--- [channel]: what the channel is, fixed by its first op, and whether it is
--- sealed; the services it names, each with the names it calls; the channels
+-- [channel]: what the channel is, fixed by its first op, whether it is
+-- sealed, and its frame limit, if its managers set one; the services it names, each with the names it calls; the channels
 -- it points to; its members, each an identity at an access level; and the
 -- invitations not yet accepted, each until it expires; the devices
 -- revoked here, each once.
@@ -8,7 +8,8 @@ CREATE TABLE origin (
   kind TEXT NOT NULL,
   name TEXT NOT NULL,
   manage TEXT NOT NULL,
-  sealed INTEGER NOT NULL DEFAULT 0
+  sealed INTEGER NOT NULL DEFAULT 0,
+  frame_ms INTEGER CHECK (frame_ms BETWEEN 1 AND 1000)
 ) WITHOUT ROWID;
 CREATE TABLE service (
   name TEXT PRIMARY KEY,

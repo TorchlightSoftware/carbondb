@@ -30,6 +30,12 @@
 //! reads them from, rather than in a table here, which a rewind of an earlier
 //! op would undo with them; the table of devices revoked here only refuses a
 //! second revocation.
+//!
+//! A channel's frame limit (`frame_ms`) is how long, at most, what a sync
+//! brings waits before the core applies it, a budget for how stale a
+//! device's view of the channel may get: set with the origin, or changed by a
+//! manager (`PUT /frame`), from 1 to `FRAME_MS_MAX` milliseconds; when none is
+//! set, the core's default applies.
 
 pub mod calls;
 pub mod names;
@@ -43,6 +49,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const PACKAGE: Package = Package { setup, entry };
+
+// The longest frame limit a channel may set, in milliseconds.
+pub const FRAME_MS_MAX: u64 = 1000;
 
 #[cfg(target_arch = "wasm32")]
 carbondb_service_bindings::serve!(PACKAGE);
@@ -61,6 +70,15 @@ pub struct Origin {
   pub kind: String,
   pub name: String,
   pub manage: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub frame_ms: Option<u64>,
+}
+
+// A channel's frame limit, as a manager sets it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrameLimit {
+  frame_ms: u64,
 }
 
 // A pointer from this channel to another. It grants nothing.
@@ -140,7 +158,7 @@ fn entry(context: Context) {
     ("GET", "/invitations") => settle(&context, invitations(context.as_ref())),
     ("POST", "/leave") => leave(context),
     ("POST", "/revoke") => revoke(context),
-    ("POST", _) | ("DELETE", _) => managing(context, resource),
+    ("POST", _) | ("PUT", _) | ("DELETE", _) => managing(context, resource),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
 }
@@ -152,6 +170,10 @@ fn managing(context: Context, resource: String) {
   }
   match (context.method(), resource.as_str()) {
     ("POST", "/seal") => settle(&context, seal(context.as_ref())),
+    ("PUT", "/frame") => {
+      let set = serde_json::from_value(context.input().clone()).map_err(Into::into).and_then(|FrameLimit { frame_ms }| set_frame(context.as_ref(), frame_ms));
+      settle(&context, set)
+    }
     ("POST", "/ref") => {
       let added = serde_json::from_value(context.input().clone()).map_err(Into::into).and_then(|new| add_ref(context.as_ref(), new));
       settle(&context, added.map(|reference| json!(reference)))
@@ -181,7 +203,8 @@ fn write_origin(db: &dyn Db, origin: Origin) -> Result<Value> {
   if !db.get("SELECT 1 AS present FROM origin", &[])?.is_null() {
     return Err(conflict("A channel's origin is written once"));
   }
-  db.run("INSERT INTO origin (one, kind, name, manage) VALUES (1, ?, ?, ?)", &[json!(origin.kind), json!(origin.name), json!(origin.manage)])?;
+  origin.frame_ms.map(frame_limit).transpose()?;
+  db.run("INSERT INTO origin (one, kind, name, manage, frame_ms) VALUES (1, ?, ?, ?, ?)", &[json!(origin.kind), json!(origin.name), json!(origin.manage), json!(origin.frame_ms)])?;
   for identity in &origin.manage {
     db.run("INSERT OR REPLACE INTO member (identity, access) VALUES (?, 'manage')", &[json!(identity)])?;
   }
@@ -189,11 +212,26 @@ fn write_origin(db: &dyn Db, origin: Origin) -> Result<Value> {
 }
 
 fn origin(db: &dyn Db) -> Result<Origin> {
-  let row = db.get("SELECT kind, name, manage FROM origin", &[])?;
+  let row = db.get("SELECT kind, name, manage, frame_ms FROM origin", &[])?;
   if row.is_null() {
     return Err(not_found("This channel has no origin yet"));
   }
-  Ok(Origin { kind: row["kind"].as_str().unwrap_or_default().to_string(), name: row["name"].as_str().unwrap_or_default().to_string(), manage: json_column(&row, "manage")? })
+  let (kind, name) = (row["kind"].as_str().unwrap_or_default().to_string(), row["name"].as_str().unwrap_or_default().to_string());
+  Ok(Origin { kind, name, manage: json_column(&row, "manage")?, frame_ms: row["frame_ms"].as_u64() })
+}
+
+// A frame limit a channel may set: from 1 to `FRAME_MS_MAX` milliseconds.
+fn frame_limit(frame_ms: u64) -> Result<u64> {
+  match (1..=FRAME_MS_MAX).contains(&frame_ms) {
+    true => Ok(frame_ms),
+    false => Err(bad_request(format!("A frame limit is from 1 to {FRAME_MS_MAX} ms, not {frame_ms}"))),
+  }
+}
+
+// Change the channel's frame limit.
+fn set_frame(db: &dyn Db, frame_ms: u64) -> Result<Value> {
+  db.run("UPDATE origin SET frame_ms = ?", &[json!(frame_limit(frame_ms)?)])?;
+  Ok(json!({"frame_ms": frame_ms}))
 }
 
 // Whether the acting identity may change the channel: a manager, while it is not sealed.

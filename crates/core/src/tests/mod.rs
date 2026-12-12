@@ -59,6 +59,7 @@ mod nodes;
 mod milestone;
 mod pruning;
 mod revocations;
+mod frames;
 mod refusals;
 mod causes;
 mod reads;
