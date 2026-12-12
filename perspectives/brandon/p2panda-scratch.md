@@ -1029,3 +1029,927 @@ That's worth doing regardless.
     confirm against a real public relay
 
 Hold off on that.
+
+---
+
+    in a split, an op is refused if any horizon refuses it, so both sides lose their uncovered ops from before the cutoff
+
+That's really not great.  That means that a manager who's been offline for some time could come back and horizon everyone else's changes.
+
+I think we need some sense of quorum for horizons to work properly.
+
+---
+
+    - In stories/backlog/old-ops.md, a horizon names, for each device, the last op its publisher witnessed
+
+Ah.  We haven't implemented horizon yet.  Is that correct?  But I think that we need to implement it... mainly to keep the oplog from growing infinitely.  Are there pressures that cause us to set the window other than 1) disk space, 2) performance cost of rewinds?
+
+    Take a manager who comes back after a week offline. Its horizon would refuse every op the other devices made between its stale positions and the cutoff.
+
+Well... pruning interacts with this too.  Because if old ops are pruned, they've already been applied to state, but the ops are no longer available to horizon or rewind.
+
+    Open questions:
+    1. Should a horizon take effect only once a quorum of the channel endorses it
+
+Yes, I think so.  I like that the resulting system allows offline writes, but requires coordinated deletes.
+
+    with each endorsement naming the positions its device holds?
+
+Is there any disadvantage to each endorsement doing this?  It seems like it wouldn't be a lot of bytes to store.
+
+    2. A quorum of what, and what share?
+    My proposal for question 2: a majority of member identities, where any one of an identity's devices can endorse for it.
+    - Counting devices would let one person with five devices outvote the rest.
+    - Counting only managers would let one stale manager hold up horizons in a channel with few managers.
+    - The trade-off: a channel whose members mostly go quiet never reaches a majority, so it can't prune. That stays safe, since its history just keeps growing.
+
+These are all good points, but I think the result is workable.
+
+One issue I see: if you set the vote to per-identity, then you still have a coordination problem amongst the devices within that identity.
+
+---
+
+    A new device, or one coming back, replays the whole log
+
+How would that combine, if we decided to take a snapshot of SQLite state as the base?  If we're horizoning Ops, then Ops no longer contain the entire state right?  It's SQLite + Ops for peer sync.  I suppose the SQLite snapshot could ship with what latest ops it witnessed.
+
+SQLite + Ops probably results in more data transfered for new peers, but it's faster to apply since you don't have to wait for the whole oplog to replay?  You could also prioritize snapshot first, then recent ops, then continuing back.  So that way you get an interactive client right away.
+
+    The window is how long a device can stay offline and still have its writes accepted. That argues for keeping it long.
+
+Well... it argues for keeping it long enough to satisfy the needs of the company or whatever defines the peer group.
+
+    A device that comes back after others have pruned catches up from a snapshot
+
+Yes, and needs to present options to the user to reapply the ops, potentialy.
+
+    - If it adds coverage, ops that were refused become accepted. Applying them would need the history that was just deleted.
+
+I think this is an argument for endorsements not carrying their own positions.  The endorsements need to simply add a vote to a horizon, not subtly change the meaning of that horizon with each one.
+
+What if there is a preflight horizon, where the initiator tries to gather enough endorsements.  If he can, he mints the Op.  Peers that have already sent an endorsement say so if there's a second initiator asking them.  This way we could have some signaling that would allow for consensus to settle before creating a permanent record.
+
+---
+
+    If each endorser also attests the hash of each store at the horizon, the quorum vouches for the snapshot a new device receives
+
+That sounds pretty brilliant.
+
+    Two of alice's devices could endorse different initiators, so two horizons could each be minted with a majority.
+
+Remember a minute ago when I told you we now have a coordination problem within the identities, and you brushed that off?
+
+    of two naming the same predecessor, the earlier in the shared order wins
+
+You can't do that because the other half of the split brain now has to re-snapshot and rebase all of their horizoned ops... which they don't have any more because they pruned them.
+
+    Preflight messages need a carrier outside the op log
+
+Can you tap into the underlying iroh messaging?
+
+---
+
+    I've recorded both, along with the store-hash attestation, under the split-brain topic
+
+This has drifted pretty far from its original purpose.  Just update the title and get rid of any of the cutoff related stuff.  Also delete topics 1, 2, 3.
+
+    The device has to be the voter, because only a device can make an exclusive promise.
+
+Some of what you're saying makes sense, but keep in mind:
+
+1) some devices may not ever come online in a reasonable timeline
+2) other devices may be intermittantly online
+3) you might be lucky if you have a majority online at once
+4) if 60% are online, 30% vote one way, 30% another, then the protocol stalls until more peers are online
+5) I can pad my identity with a bunch of offline devices intentionally
+
+It seems like we need to have a better idea of what devices were witnessed online... perhaps during the previous horizon?
+
+    What we're designing is single-decree Paxos, one round per horizon.
+
+I was going to ask you that.
+
+    - The vote counts against a fixed set of devices.
+
+Could this be named by the previous horizon?  Devices that were actually seen online during that time period?
+
+    -  If a horizon is named by the hash of its proposal, any device holding a majority of signatures can mint it, and they all mint the same one
+
+Agreed.
+
+    There's no need to go down to iroh: CarbonDB already uses p2panda's ephemeral streams for pairing
+
+Ok.
+
+---
+
+    A horizon records which devices took part in its own round, whether they voted or only answered the preflight
+
+1) endorsements must be signed
+2) endorsements must include the peers that were witnessed
+3) therefore each endorser gets to add to said list
+4) the initiator must include all the signed endorsements
+5) therefore the initiator cannot unilaterally prune the list
+
+    split each identity's weight evenly across its devices in the electorate, so 5 devices are worth 0.2 each
+
+If someone joins with 100 devices, I don't think we want to have to check in with 51 of them.
+
+What if there is a single ordering of the elligible devices baked into the last horizon op?  This could be based on a pseudorandom sorting, deterministic based on the op inputs.  Then you simply give preference to the next device if the top one is not online.  I think it may still be able to result in inconsistent state though... your thoughts?
+
+    If every device the last horizon named stays offline for good, no horizon can ever be minted again.
+
+Mmm... what would be the consequences if you allow references to prior horizons?  But in this case, you really would need to have peers attempting to rejoin blow away their own history.  This is basically a network fork if you choose to go from an earlier horizon.
+
+Can you blow away the current agenda, then create a new one with the goal of deciding on a horizon strategy?  You can then populate the topics with the various aspects of what we have been talking about.  Horizon strategy is much too big for a single topic and I think needs its own agenda.
+
+---
+
+    Who votes on a horizon
+
+What if it's the list of devices that minted ops in that last horizon?  That makes sense to me: the people with a vote are the active participants; they get to vote on whether to drop ops.  That's also something which is already a recorded fact in the oplog.
+
+Then we don't need deterministic device picking, we are just selecting "writers" instead of "all members".
+
+---
+
+    a quiet night doesn't shrink the electorate to the one night owl
+
+Ah, let's say 12 then.  A full 24 hours.
+
+    Every 2 hours, that would mean rebuilding the old state from changesets
+
+    12 horizon ops a day, each a few KB of signatures and positions.
+
+There are probably ways we can optimize and condense this further.
+
+Eh... we don't want to be doing that every time we endorse a horizon.  Doesn't work.
+
+    each device keeps a lagging copy of each store, which applies ops once they fall below the cutoff
+
+Hmm.  I don't like the idea of keeping an entirely separate copy either.  Any other ideas?
+
+    should the interval (2 hours) and lookback (6 horizons) be channel settings a manager changes by op, like the window, with those as defaults?
+
+Yes.  What the defaults should be might require more testing and consideration.
+
+---
+
+    4. Who votes on a horizon, and with what weight
+    - Does the origin act as horizon 0, naming the devices of its managers as listed when it was written, so the first horizon's electorate is fixed in an op like every later one? It is weaker: those devices may be offline by malice or ignorance.
+
+The origin should set the horizon policy, and should be followed by an immediate horizon op.  I don't want to pollute the origin op itself with a bunch of fields related to horizon.
+
+Horizon policy can be "off" or can specify a horizon interval and distance.
+
+Making it managers in the first interval is fine for now, and we can come back to this when a more appropriate tuning parameter is more evident.
+
+Some of this can also be solved by a notification to the managers: "Sync data could not be pruned, we need the following devices to come online or be excluded from the channel:"
+
+    - Must a horizon cover at least one op its predecessor did not, so a period with no writes mints no horizon and no electorate is ever empty?
+
+This should be another tunable parameter: min_ops
+
+    3. Devices agree on each horizon by single-decree Paxos
+    - Does a second initiator that hears an endorsement already given adopt that proposal and gather for it, as a Paxos proposer adopts the value already accepted, so a 30/30 split does not stall?
+
+Yes.
+
+
+---
+
+    3. Devices agree on each horizon by single-decree Paxos
+    - Since ephemeral streams reach only online nodes, who holds the signatures gathered while devices come and go, so intermittent devices still add theirs over time?
+
+The initiator.
+
+Which raises another question: what if a device initiates, and then pops offline again?  Like a mobile device?
+
+Should there be stronger selection criteria around what device is selected to initiate?  Should there be a sort of pecking order, based on who is connected the most?
+
+I guess if someone is winning the endorsement, and then pops offline, someone else will naturally take the initiation and the process will begin again.
+
+All of this could also be eliminated if you had an always on node, and you just say that node is your initiator.  That could be another viable configuration for the origin op for the channel.
+
+    2. What a horizon covers and refuses
+    - Does the initiator gather each peer's positions in the preflight and propose the highest anyone holds for each device?
+
+Hmm... I don't know that the initiator would be able to trust anything but its own position.  Do we have enough control over the underlying sync protocol to say that when the endorsement request is received, the peer in question should ensure to sync everything they have up to the requester before responding?  We might make a best effort to do so in any case.  But I don't think it's incredibly important exactly where the snapshot lands - just that it happens on a somewhat regular interval.
+
+    - What does an endorser check before voting: that it holds everything the horizon covers (so it can prune), and that the horizon covers everything it holds below the cutoff (so it is not a stale initiator's)?
+
+I don't understand "holds everything the horizon covers" or "horizon covers everything it holds below the cutoff" or "stale initiator".  Can you explain?
+
+---
+
+    everything up to its op #N is final
+
+Can we establish more clear terminology?  Specific field names in the horizon op that we are referring to?  Is this like a "last_ops_witnessed" field?  Or is it pegging something earlier, like something approx 48 hours ago, or whatever the depth is, and setting a cutoff line there?  Like "new_root_ops"?
+
+    anything before the cutoff after #N is refused everywhere
+
+Are "before the cutoff" and "after #N" referring to time or sequence?
+
+---
+
+    I also propose we stop calling the horizon's line a "cutoff"
+
+Yes, please.
+
+    │ previous     │ the hash of the horizon before it                │
+
+Make it "last_horizon"
+
+    │ as_of        │ a time: when it was proposed, minus the distance │
+
+Is it a standard integer based time?  Or a device specific time?  Be specific about the format.
+
+    │ roots        │ per device: seq of the last op before as_of      │
+
+Great, so we drop anything before "roots".
+
+    │ heads        │ per device: latest seq the initiator holds       │
+
+And certify everything up to "heads" to be finalized.
+
+    │ stores       │ per store: its hash at the roots                 │
+
+Ok.  Format of the hash and how many bytes each one takes?
+
+    │ endorsements │ the signed votes                                 │
+
+Format of each endorsement?  Don't the endorsements contain other subfields?  Like what the peer witnessed?  And we're trying to balance completeness/correctness with wire size and validation speed.
+
+    For each device, it names the last op before as_of that the initiator holds
+
+It would make more sense to me if it named the first op after as_of.  Roots is what we're keeping, right?  Or you could call it "tails" to match "heads".  We cut off "tails" and keep "heads".
+
+---
+
+    My proposal: rename roots to final
+
+I'm not liking "final" either: as you can see from our earlier discussions it's causing me confusion.  What about "cut"?  Or "cutline"?  Then it's clear what the meaning is.  "final" doesn't tell me what we're doing with it.  It sounds more like it's sticking around than getting deleted.  And at least in terms of the oplog, it's getting deleted.
+
+    as_of: a u64 of milliseconds since the Unix epoch
+
+Clear.  Thank you.
+
+    Whether endorsers check it against their own clocks is still open, under validity
+
+I think in previous discussions we have said that it's important that there be a grace period... something larger than the maximum clock variance among peers.  Maybe that could be handled by a difference between as_of and the time selected for the "cut"?
+
+    stores: my proposal is a 32-byte ristretto255 multiset hash (ECMH) per store, keyed by service name.
+
+Approved.
+
+    endorsements: my proposal is that each one is just the device's key and an ed25519 signature over the proposal hash, 96 bytes in all.
+
+Approved.
+
+    they can be batch-verified
+
+See that they are.
+
+---
+
+    3. Devices agree on each horizon by single-decree Paxos
+    - May the policy name an always-on device as the initiator, any device taking over once it has been silent for a grace period?
+
+Yes.  I already told you this.  You don't need to ask me again if you don't have anything to add.
+
+    such as devices online most backing off least before initiating
+
+What did you just say?  It looks like English, but I don't understand it.
+
+    5. A channel whose electorate never returns
+    - Is a stalled channel accepted as it is, or does recovery get a rule of its own, such as a deliberate fork from an earlier horizon that managers decide and users consent to?
+
+Well your electorate is now based on activity.  So if people start writing to the channel again, they will gain access to horizon old ops.  And we should just fall back to managers any time we are below a certain threshold of # of writers.  Again that can be defined as an origin setting for the channel.
+
+---
+
+    each device waits a short random time before starting
+
+Yes.  But let's make that deterministic based on the last horizon.  Does that work?
+
+    What breaks the stall is the managers excluding the devices that vanished
+
+Ok.
+
+    new writers can't rescue a stalled channel on their own
+
+You mean if it's stalled because there were no writes?  Or because not enough of the same peers are online?
+
+Could there be a no-op horizon, which doesn't have authority to cut off transactions, but which re-establishes elligibility?
+
+Also, another question is popping up for me: if we set electorate elligibility based on the writes that were witnessed, isn't it still possible for this to split brain?  e.g. group A and group B both think they have a quorum based on the ops they have witnessed?  What are the scenarios in which this could be triggered, and are they realistic?
+
+    each horizon records the managers' devices at the time it's made
+
+Yes.
+
+    When do exclusions count?
+
+Exclusion has to be recorded as an op in the channel.  So any peers that witnessed that could then process the new horizon.
+
+---
+
+    p2panda's prune flag doesn't fit cutlines, but its store's local prune does
+
+Say more.  I don't know much about "p2panda's prune flag".  And I wasn't aware that p2panda had any sense of "store", I thought it was stateless, network transmission only?
+
+    The flag can't express a cutline.
+    The local prune is an exact match.
+    The unverified part is catching up.
+
+All of this is unfamiliar to me.  It sounds like p2panda already has a concept of pruning.  And... it doesn't completely implement pruning for the purposes we have for CarbonDB, but it might have some useful primitives for us to work from.  Is that accurate?
+
+And you're saying we would not bother with the flag, but would directly call the local prune operation.
+
+I think, correct me if I'm wrong, we rely on p2panda's network transmission, and maybe the data ends up in a local p2panda store intermittantly.  And then we copy it to our own oplog.  Is that correct?  If so, could we be pruning the local p2panda store much earlier, once we have successfully persisted to our own oplog?  E.g. just use it as an incoming buffer?  It's not our source of truth for merging...
+
+    A pruned log starts with an op that links back to a header the receiver doesn't have. p2panda checks those links, and I don't know whether it accepts such a log without a prune flag.
+
+Yes, I'm in agreement with a test or a spike.  Whatever is most concise and expedient.
+
+---
+
+    Each identity's node
+
+Are you referring to CarbonDB identity, which includes many devices?  Or does p2panda have some sense of identity?
+
+    <device key>.p2panda.db (docs/sync.md:44)
+
+I think you mean CarbonDB identity, and you are restating how we map each "device" to a p2panda node.
+
+    an author marks one of its new ops to say "everything before this in my log can be deleted, everywhere
+
+Is this a more elegant solution that our whole paxos horizon thing?  Just let individual nodes say when their old ops can be dropped?
+
+Or alternatively, let's say there's some semantics from horizon we want to preserve: Could it still be combined with the author-elected pruning to create a more elegant solution?
+
+    1: Prune to just before the cutline
+
+Agreed.
+
+    2: back p2panda's store with our op log, through p2panda's store interface
+
+I think you're saying p2panda allows for custom implementations of the store, and if we were to adopt this we could eliminate the data duplication.  I'm curious also: could the p2panda implementation work for us?  Or are there novel/useful things that we're implementing in our version, which the rest of the CarbonDB architecture relies upon?  I suspect the latter, but just want to check to see if it's feasible to adopt p2panda's abstraction more wholesale.
+
+---
+
+    The Terms list in docs/architecture.md:98 doesn't define device, identity or node at all
+
+Thank you for pointing this out.  Device and Identity should 100% be defined.  Core parts of our domain.  In addition we should have a p2panda terms section that declares the major p2panda abstractions we are building on top of.
+
+    Why the prune flag doesn't work for this
+
+Ok.  I'm dropping that line of exploration.
+
+    The reverse is feasible: back p2panda's store with our op log
+
+Agreed.  Add it as a topic, off critical path.
+
+    One node's store spans many channels, so it has to route each message to its channel's file
+
+Hmm.  I see.  We should investigate further whether that's an incompatibility or whether it can be handled by routing as you say.  Add that note to the topic.
+
+You can update the docs/architecture.md now.
+
+---
+
+    stories/backlog/rejected-after-merge.md (not built yet) plans a local [@error] service in every channel. It lists every refused op through GETs an app watches. A horizon refusal is just one more refusal, with a code of its own.
+
+Yes.  And this is how I expect the late ops to work:
+
+1) they end up in the error queue
+2) the app decides what to do, because this will be different depending on the domain logic and schema
+3) we can provide one or more standard "rebase" methods, which apps can use if it's appropriate for their use case
+
+We've discussed this before.  I'm fine with it remaining a backlog item.  Although the part where we implement the error queue should be implemented along with horizons so we at least have some place to put them where they don't get lost.
+
+    Before replacing its stores, does a device lift the ops the horizon refuses, with their inputs, into somewhere that survives, such as the system database?
+
+They go into [@error].
+
+Although, I want to point out: the locality of @services is something that we've gone back and forth on.  I think the original proposal of @error was based on it remaining local only.  And then later we switched @carbon to be something that replicates, but relies on the side-effect behavior to apply things local only.  @error is something that should be local only, stored along side the results table.
+
+    When the user re-issues refused ops, do they go out as new ops in their original order, with dependencies across devices left to the app?
+
+Yes.
+
+---
+
+    results live in each service's store (crates/core/src/ops/results.rs:1). That's the same file a snapshot replaces. So installing a snapshot must replace the store's service tables and never its [@error] rows.
+
+Hmm.  Maybe that's an argument for @error data being stored within the channel top-level, not within the specific service?  It seems like it would make the hashing, snapshotting, and restores more straightforward.
+
+Can you put @error as its own separate topic?
+
+---
+
+That's a really garbage title.  Call it "Errors should accumulate in @error service"
+
+    pruning behind a horizon deletes op log rows from that same file. So [@error] needs a table of its own that pruning leaves alone
+
+Hmm...
+
+1) I don't like the idea of duplicating the entire oplog schema and putting it into @error, or creating some other table for it to live in
+2) I understand that p2panda's prune would just whack everything past a certain reference point
+3) I think that we could implement some filtering on our side, like "don't replicate ops that errored".  We have already discussed logic like this in the general sense, i.e. when an op is first run if it errors it should not be replicated.
+4) perhaps we implement our own prune that also honors this filtering
+5) error gets keyed on the hash of the op, just like outcome.  success = set theory "diff" of: (oplog u error).  Maybe outcome can go away, since it equals !error?
+
+---
+
+    outcome can't go away. An op with no error is either applied or still pending
+
+Ok, acknowledged.
+
+    My proposal: extend that one table, rather than replace it.
+    - A refused outcome also carries the refusal's code and message.
+
+Great, make it so.
+
+Ok, are you ready to implement horizons as described?
+
+---
+
+    1. How a snapshot travels.
+
+Can you present that as its own topic?  I would like to see us implement the core horizon feature, and then come back and do that in a separate commit.
+
+    2. How a horizon is enforced.
+
+I don't know what you're talking about.
+
+       - the horizon's fields are the output of an effect on its op's row in the log;
+
+"output of an effect" are you talking about side effects?  This doesn't make any sense to me.
+
+       - ops are refused by device seq before they apply;
+       - ops settle again when a horizon arrives or turns out to be invalid.
+
+Are you just rehashing a bunch of stuff we've already discussed?
+
+    My proposal: a phased plan, each phase a /task with its own tests:
+    1. [@error]: refusal code and message on the outcome, plus the GETs. Small, useful today, and decided.
+    2. Each store's running cell hash, recorded with each op's result. Decided, and testable on a single device.
+    3. The horizon op, its policy, and the refusal rule: tested with scripted horizons, the way the cutoff tests script removals. Needs gap 2.
+    4. The Paxos round and the electorate, over ephemeral streams.
+    5. Pruning: the op log keeping refused ops, changesets and indexes, and p2panda's store to cutline minus one.
+    6. Snapshots and catching up, including the p2panda insertion test. Needs gap 1.
+    7. Exclusions and the min_writers fallback.
+
+Fine.
+
+    shall I write this as stories/horizons.md
+
+Go for it.
+
+Wasn't there a test you needed to run in terms of p2panda's prune behavior?  I'd like you to do that first, before we start on anything.
+
+---
+
+    the current p2panda can't take a store we supply
+
+So... that entire topic actually relies upon a change to p2panda before it would become possible?  That seems like something you should have flagged explicitly much earlier in the conversation.
+
+
+---
+
+    I didn't host [@error] on the channel's log file
+
+I think you're just saying that [@error] works like any other service, which is good.  But if you're saying that you changed where the errors are stored from what we agreed upon then we need to talk about that.
+
+    a watch on [@error] re-runs whenever an outcome in its channel changes
+    This reuses the "re-run every watch" step that stopping a store already uses
+
+I'd like to review both of these for performance consequences and clean encapsulation.
+
+Add a new topic: error paradigm compatibility with Otto.  We should explore what additional responsibilities the p2p sync paradigm adds for application developers, and whether they can be normalized into a familiar form (although the variety and nature of the errors may be expanded) or whether it is indeed necessary to introduce new/disparate channels for error handling.  It would seem that the services themselves don't need to change, but the application may wish to have specific responses to sync protocol errors.  In this topic we should explore whether the transition gap can be reduced, and then document whatever gap remains and the consequences of specifying or not specifying error handlers for the new types.
+
+    The service filter works, including [@carbon] refusals
+
+Remind me what this means?
+
+   - "Error" means two things in the log file. A carbon_error table already exists there, but it holds evidence of messages that failed the receive check, not refusals.
+
+"messages that failed the receive check" can you say more?  I'm wondering if this can/should be consolidated to the same @error system?  I don't like "evidence" as a name, but I agree that if it remains as a separate system, better naming is probably in order to distinguish its purpose.  Maybe protocol_errors or p2p_errors or something along those lines.
+
+   - Watches on local services that read other files don't re-run. A watch re-runs only when a store's own tables change. So GET [@carbon]/status, which reads other stores, never re-runs when watched. [@error] gets around this by re-running on every outcome change, and [@carbon]/status could do the same.
+
+Hmm... this I don't like.  As I mentioned earlier, it points to probably a malformed encapsulation boundary, and there's probably a more elegant solution.  We should discuss further in its own topic.
+
+---
+
+    Each refusal's code and message are in carbon_outcome, in the channel log. [@error] reads them from there
+
+Gotcha.  Due to the watcher issues, I wonder if it would be appropriate to move them actually to reside in the @error service's tables.  Still keyed by op hash so they can be cross referenced.
+
+    My proposal is that a GET record its reads by file and table, wherever they are
+
+This again violates encapsulation.  Services are actor model: they may not read or write each other's internal state directly.  Can we chain watchers?  That could be a part of the solution, if moving the error records into the @error service does not entirely solve it.
+
+    [@carbon]'s own writes are ops like any other, so its refusals show up in [@error] too
+
+Ok, sounds great to me.
+
+- Results:
+  - GET [@error]/all lists both refusals.
+  - GET [@error]/service/notes lists only the [notes] one.
+  - GET [@error]/service/chat lists none.
+
+Is there also:
+
+  - GET [@error]/service/@carbon lists the service refusal?
+
+?
+
+    carbon_error holds peer messages that never became ops
+    - Can it be merged into [@error]? Partly.
+      - [@error] could list these messages, but they can't live in carbon_outcome
+
+Yes, but we're exploring the possibility that the error details should live in @error not in carbon_outcome.  And if that's the case, then it's easier for us to create a schema that includes op errors, p2p errors, etc.
+
+If an application backend is described as "some set of services, operating on a shared, replicated message bus called a 'channel'", then listening to @error is similar to "uncaught exceptions" in JavaScript.  Or perhaps listening to an EventEmitter on the process/interpreter.  Anyway, it gives two basic forms of error handling:
+
+- you get a response to every service which could be an error, and you can handle it inline
+- or you can listen to all errors regardless of where they're coming from, and attach event handlers
+
+---
+
+    Its GET would still join the op log to show each op's input. A logged op never changes, though, so that read needs no tracking. I treat the op log as the channel's, not another service's private state, the same way [@carbon] already reads the channel's own tables.
+
+Sounds accurate to me.
+
+1) Does the "append only logs are safe to read uncoordinated" rule bear further formalization, and expression through a tag on the table?  I think this is something we have discussed before in other contexts.
+2) Can a table with the "append" tag be enforced?  Update and delete operations are illegal and will error?  But then there are exceptions... horizons, pruning...
+3) Such tag treatment should be a backlog item, not addressed now.
+
+Set this aside as another topic.
+
+    [@error] is local only, so the runtime should write the row while settling an op, as it already writes results
+
+Agreed... I like it because it's essentially
+
+    [replicated log]: producer
+    [service]: consumer
+    [@error]: consumer
+
+They're just two different sinks, two different ways of applying the oplog to local state.  It leans into our existing abstractions.
+
+While most errors will come from the runtime, it should be possible to also create an error through an op, which will be replicated as normal.  I can't think of any reasons to do this now, but I'm sure use cases will surface.
+
+    The two files can't commit together
+
+1) I think it's a non issue, because as you said the oplog gets persisted right away
+2) Also we can use CALLSYNC semantics to achieve transactions between services?
+
+The error would end up in three places:
+    refusing service
+    carbon_outcome.error
+    [@error]
+
+Hmm...
+
+    carbon_outcome then goes back to just "applied or refused"
+
+Yes.  But can we go further?  Can we either A) put everything in @error, or B) put everything in individual services?  I don't think we can do B, because as we've been discussing, some errors actually arise as a result of p2panda or @carbon behaviors.  Although I suppose maybe both of those categories could live in [@carbon] or [channel].  Discuss.
+
+I think I lean towards the consolidation of everything in an @error channel, because it makes error handling so much easier.  And you can always have subscriptions that filter for specific services, and you will still get your results coming back for a particular service call.
+
+The only complexity it adds is state management between services: every call result essentially becomes a tuple which spans [service, @error].  But because oplog is append only, and @error is append only...  we shouldn't encounter any conflicts due to this.
+
+    [@carbon]/status reads runtime state,
+    so the fix is to re-run its watches when a run state changes
+
+Alright.  I'm fine with this for now and willing to set it aside as agreed.
+
+    GET [@error]/service/@carbon should work, but no test covers it
+
+Add it.
+
+Discuss further consolidation into @error, dropping the results in individual services.  For the rest of my comments, just update the agenda and don't respond right now.
+
+---
+
+    So option A, everything in [@error], works for the error itself but not for results.
+
+I'm fine with that, and I agree with your assessment: the record keeping for state management needs to stay where it is but the messages can be consolidated in one place.
+
+    The member-cutoff check reads that stored error
+
+We have a standard mechanism in core for making a call and receiving its result, right?  And core will handle the persistence and retrieval from those two different services... So why does member-cutoff need a separate path where it doesn't rely on the core abstraction and needs to check the error state itself?  Again, feels like a sign that maybe an ecapsulation boundary was violated.
+
+---
+
+    it opens that service's store and matches the error code string CUT_OFF
+
+Yup, that sounds like a janky hack.  What stops that error code from being fraudulently produced by services or apps?
+
+    My proposal: record "cut off" as its own outcome in the channel log. carbon_outcome would hold applied, refused, or cut off.
+
+I don't really like the cut language that membership ended up using.  We applied "cut" terminology to horizons, which I think is appropriate.  But in the case of a membership revocation, it's really an access control, or authority issue.  "denied" might be a better term than "cut off".
+
+Pruning literally means "to cut off" so it's appropriate in horizons.  And the things that are cut off by a horizon no longer exist.  The ops that are denied after a membership change still exist, and an old membership change from a manager re-connecting could alter their outcome.
+
+Otherwise I agree with you.  Would "denied" work as a domain term for this?  Or should it be [applied|error|denied]?  Are there "refused" cases that don't imply an @error?
+
+    A horizon refusal would hit the same problem, so it may want its own outcome too
+
+The op itself gets chopped off/discarded... we don't need to store state regarding it any more, right?
+
+---
+
+    Nothing stops a service from refusing with code CUT_OFF
+
+Some error types should be reserved by core, and unsettable by other actors.
+
+    "Denied" works, and its outcome set should be applied | refused | denied, not applied | error | denied
+
+You've just provided two different enums and it's hard to tell what you're talking about.
+
+    Every refusal has an [@error] entry.
+    Denied ops get one too.
+
+Denied, Refused... it's muddy language that doesn't tell me what's going on.  That's why we're here, talking about this.
+
+    "Refused" is also the term the docs
+
+Self referential: you're referring to docs that you wrote, and a decision you made independently from discussion and agreement.
+
+I'm going to reassert that maybe we should condense multiple things to just being an "error", and if there's some other thing that deserves special treatment, like maybe exclusion based on membership, then it should have a name that makes that clear.  "excluded" could be another good name for it.
+
+    In the plan, an op that arrives behind a horizon is refused and kept, not pruned:
+    - Its author's device lists it in [@error], so it can be re-issued (stories/horizons.md:13).
+
+This first case is good and necessary.
+
+    - CarbonDB's own prune keeps every op refused here (stories/horizons.md:12).
+    - Its outcome can change.
+
+This seems bogus, and something we should not do.
+
+    It is decided again if its horizon turns out invalid, i.e. the electorate excludes devices and the horizon gets replaced
+
+There is no "electorate excludes devices and the horizon gets replaced".  Exclusion was meant for the use case of allowing a horizon to take place when it's blocked.  Exclusion retroactively enabling or disabling a prior horizon op that already passed quorum is not something that I am interested in supporting.  That's so obscure as to be...  I don't know, I just doubt that it matters at all.  Is there a reason that it does, that I'm missing?
+
+---
+
+Ok, then let's stick with "denied" for membership refusal.
+
+    - The scenario it covers:
+      a. The "dormant" devices are actually a majority of the last electorate, on a LAN together.
+      b. They mint the next horizon from the same predecessor that the managers' side mints from after excluding them.
+      c. Two decided horizons now refuse different ops, and the replicas never converge.
+
+What if it's a channel setting: [manager wins | majority wins]?
+
+    the topic on errors accumulating in [@error] records "CarbonDB's prune keeps every op refused here."
+
+Yes...  if we do keep the error then you're right about this and I drop my objections.  But do we need to keep the error at all on peers?  Why not just cut them off?  The originating device is the only one that we expect to act to correct the error.  Is there an advantage to other peers keeping record of it?
+
+---
+
+    should [@error] on a peer list only this device's own ops, or every failed op it holds until a horizon prunes it?
+
+Claude, you're conflating two entirely different scenarios.
+
+The errors in question that we were talking about were HORIZON errors.  And I told you that only the source needs to see its own error in that case.  Now you're conflating that with ALL errors in all circumstances.  NO.
+
+    My proposal: manager wins only, with majority wins added if a real use case shows up.
+
+Cool.  Backlog it.
+
+---
+
+    take_up_denied
+
+This naming doesn't make much sense to me.  Please discuss.
+
+    Renaming those needs two things from you: a name for the point after which a device's ops are denied,
+
+Propose something.
+
+    and a rebuild of the builtin wasm.
+
+You can do that.
+
+    A rewind forgets outcomes, so the runtime can't tell from the log whether an error entry exists; it checks [@error]'s table instead
+
+Why does rewind/replay care about what the previous results were?
+
+    An op that fails on its own merits and is later denied stays an error.
+
+Would it be more consistent application (concise codebase) to just always keep things ops that have associated errors, whether they are from horizon or other cause, and whether they are from local or remote ops?  I know we just built this out, but I'm questioning now why we need a special case for this.
+
+    by: service also covers [@carbon]'s own handler failures
+
+Tell me why that's meaningful or significant.
+
+---
+
+    1. take_up_denied should be reconsider_denials
+
+That makes way more sense to me.  Agreed.
+
+    2. Proposed name for the cutoff point: "access end"
+
+Hmm... what about replacing "denied" with "revoked"?  We contemplated this naming earlier, and I think it makes the terminology more clear:
+
+| Current                          | Proposed           |
+|----------------------------------|--------------------|
+| cutoff effect                    | revoke             |
+| Cut/Cutoff                       | Revocation         |
+| Cutoffs                          | Revocations        |
+| cutoffs.denies(row)              | access.revoke(row) |
+| cutoffs_changed                  | access_changed     |
+| ops/cutoffs.rs, calls/cutoffs.rs | access.rs          |
+| "cuts off" in docs               | "revokes"          |
+
+We can describe grant/revoke as the bounds of access.  Although: perhaps "denied" is the result of "your access was revoked during this period of time".  So maybe grant/revoke/denied all have proper usage within context of access.
+
+    3.
+      - [@error], to drop a stale row when an op now applies;
+
+[@error] should flag an old row as reverted... and probably have a time when that occurred, giving an interface a chance to display that.
+
+    Proposal: let a rewind keep outcomes too
+
+I don't want to do that.
+
+    4.
+
+Ok, we keep B then.
+
+    5.
+
+You still haven't told me what the fuck you're talking about.  I'd like to understand before making any decisions.
+
+---
+
+    What by records: who decided the op failed
+
+Is there a reason you don't make it contain the full name of the service?
+
+    core
+    [books]
+    [@carbon]
+    ...etc
+
+It's easy enough to parse [] and know that it means a service name, as differentiated from "core" or "p2panda" or any other areas you want to label.
+
+    An effect called revoke already exists. It's [identity]'s effect that revokes a lost device in every channel
+
+Is that a problem that they're both called revoke?  One is revoking a device from an identity, the other is revoking an identity from a channel... right?
+
+You could call the [identity] varient "exclude" if you really don't feel comfortable naming them the same.
+
+    I propose member | device
+
+That makes sense.  Agreed.
+
+    access.revoke(row) reads as an action, but it's a question. I propose access.denies(row), which answers why access denies this op. That fits your framing: access is granted and revoked, and an op is denied.
+
+Ok, I think I'm with you there.
+
+    3. "Reverted" already means something else here. A revert is a compensating op in the op history interface
+
+1) You're referring to something that isn't built yet.
+2) Exists only as a single word in a planning doc.
+3) And I don't even agree on the naming in that doc.
+4) the second place you're referring to in implementation.md is waaaaay out of date
+
+You could call such an op "reissued" more appropriately, but I don't think that it needs any special meta data, characterization, or interpretation applied to it.  A rebased, reissued op is just the same as any other op, as far as peers are concerned.  They don't care that your old op got horizoned and you had to reapply it.  They only care if it is valid now.  And there's nothing to refer back to, to say "this is a reissue of op #37" because the old op got horizoned and it doesn't exist any more.
+
+Please update the planning document to this effect.
+
+As far as what to call the current mechanism...
+
+    I propose the row keep applied: <time>
+
+Are you talking about a property on the op, or on the error?  What you're talking about makes sense on the op.  My proposal had nothing to do with that.  I was talking about putting a "reverted" field on the error, to say that even though this error once applied, it got reverted by a new application and is no longer valid.
+
+I guess maybe the error itself doesn't need record of this, because it can be cross referenced with the op it came from and see that the op now has succeeded?  Your call on whether the error should have a direct status field on this.
+
+---
+
+1: ok
+
+    2. The two effects can't both be called revoke: effects are looked up by name in one table shared by every service
+
+Ok.
+
+    [identity]'s revoke effect doesn't revoke the device from the identity. POST [list]/revoke does that. The effect fans out: it records POST [channel]/revoke in every channel the identity holds on this device (crates/core/src/nodes/removals.rs:59). So both effects end up revoking the device's access in channels.
+
+I fail to see the distinction here.  All of the machinery you're talking about is related to revocation.  You're saying the "revoke" effect ends up calling POST [channel]/revoke on a bunch of channels.  When you say [identity]'s revoke vs. channel's revoke, are you saying that the handler code for each of these calls a corresponding effect?  Give me a call graph here: it's a bit ludicrous to talk about this without one.
+
+Perhaps there needs to be one "revoke" effect that atomically does all of this: removes the device from the list and removes it from all the channels.  I don't think we need piecemeal effects that perform parts of the job non-atomically.
+
+In addition we need to get clear:
+
+- services call effects
+- do effects call services?
+- what prevents cycles?
+- what defines the "proper" order?
+
+Another note: please create a docs/TERMS.md with domain terms consistent with what we have discussed here, and any other terminology that is relevant for the project.
+
+3: ok
+
+4: ok
+
+5: great
+
+---
+
+    The call graph for revoking a device:
+
+    DELETE [identity]/devices/:pubkey      op in the identity's own channel
+    ├─ [identity] handler: DELETE device row
+    ├─ callsync POST [list]/revoke          same channel, bound to this op
+    │   └─ [list]: UPDATE author SET revoked_by
+    └─ effect "revoke"                      core, removals.rs:59, first run only
+        └─ for each channel the identity holds ON THIS DEVICE:
+            carbon.record(POST [channel]/revoke)   new op, unbound
+                └─ [channel] handler revoke        channel/src/lib.rs:426
+                    └─ effect "cutoff"             core, removals.rs:40
+                        = highest seq held per device: the revocation
+
+Ok.  This makes a lot more sense to me now.  Thanks.
+
+    Proposal: make each channel's revocation follow from the list. The list revocation is the one source of truth.
+
+This feels a lot more elegant to me.
+
+    Any device of the identity that holds a channel and reads that revocation records POST [channel]/revoke there. Repeats are harmless (it's idempotent), so the fan-out effect goes away. That leaves one revoke effect, [channel]'s, and the naming problem disappears.
+
+In other words each device is responsible for reading the [list], reading its own channels, and determining whether a revocation needs to be issued.
+
+Is there a way we can bundle the "for each channel -> revoke" so that the pubkey delete, list/revoke, and channel/revokes all arrive at once?  Then get applied, and then the sync logic applies to see if the local device holds any channels that didn't already get revoked?
+
+This way we can avoid the repeats in most cases, they only happen if for some reason the originating device didn't hold some channels.  This is "best effort atomic" with tolerant convergence.
+
+    "message" means two things in the code
+
+I don't care about that.  We could call all kinds of things messages, and I wouldn't flinch.  It's not a domain term for us, it's a general purpose information theory term.
+
+---
+
+    Each channel's revocation lives in that channel's own log, and p2panda syncs each channel separately, to that channel's peers. So "atomic" only ever means "made in the same local turn"
+
+Right.  So I don't want to introduce any special guard code around this.  It's more that I'm hoping we can get core and p2panda to work together to provide some kind of "batching", so that generally from an efficiency standpoint we can rely on ops that happened in a single "frame" to arrive together.
+
+Otherwise we'd be looking at timeouts in the code to give things a chance to settle... allow all the related transactions to be received before taking action and assuming that something is "missing".
+
+Do we have any sense of a "frame" within the library as it's written now?  Is that something that could be achieved without some crazy rearchitecting?
+
+    My recommendation: let the convergence step be the bundle.
+    - The hook already exists. When a list's authors change, every device already runs convergence:
+
+I'm not familiar enough with what you're talking about.  What's the lifecycle for "convergence"?  How does our existing core interact with that lifecycle?  What does our core event loop look like?  Does it have something that looks like the "frame" I've been referring to?
+
+    a channel takes one revocation per device. A later one fails on its merits, the way a second removal of a member already does
+
+Yes.
+
+---
+
+    p2panda already emits a per-channel "sync ended" event we currently ignore
+
+Yes.  That's exactly what you need to implement a frame.  Each device should wait until "sync ended" on all channels, or a timeout before publishing correcting ops.  Should "syncend" be a standard side effect?  Does this seem like a workable design to you?
+
+    Your device makes its revocations in the same moment as that entry, so yours is almost always the earliest, and it decides
+
+That's not the point.  I'm trying to avoid a bunch of unnecessary network spam.
+
+---
+
+    1. Wait per channel, not on all channels
+
+Agreed.
+
+    The narrower version (sync with the revoking device): if that device holds X, its revocation is certain to come through, and a repeat goes out only when it really didn't hold X.
+
+Brilliant.  That sounds like exactly what we need.
+
+    3. The originator should record its channel revocations before publishing the list entry
+
+Yes.  Understood.
+
+    4. "Sync ended" shouldn't be an effect
+
+Gotcha.  This behavior belongs in core, and is part of the protocol for how we process channel membership/revocation.
+
+    One assumption to verify: that p2panda emits every op received in a session before that session's "sync ended". If it can emit them out of order, the wait proves nothing
+
+I'm not sure that even makes sense to me.  Partial order is one of p2panda's fundamental gaurantees and why it exists in the first place right?  But I'm not against you testing this to make sure, just read the docs first to make sure you're not wasting your time.
+
+6: yes, that's trivial and unimportant to my present focus, but you have authorization to proceed.
+
+Go ahead with implementation.
+
+---
+
+

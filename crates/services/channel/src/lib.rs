@@ -20,21 +20,24 @@
 //! a manager's device adds them to the channel's space as its list names them.
 //!
 //! A member leaves (`POST /leave`), or a manager removes one (`DELETE
-//! /members/:identity`); either way the `cutoff` effect names the highest op
+//! /members/:identity`); either way the `revoke` effect names the highest op
 //! the device making it had seen from each of the member's devices, and the
 //! channel takes none of their ops past it, on every replica, until the
 //! identity is welcomed back. An identity revokes one of its own devices here
-//! the same way (`POST /revoke`), for good. The cutoffs ride on these ops'
-//! rows in the channel's log, which the core reads them from, rather than in a
-//! table here, which a rewind of an earlier op would undo with them.
+//! the same way (`POST /revoke`), for good, once: a later revocation of the
+//! same device fails, so the earliest in the shared order decides. The
+//! revocations ride on these ops' rows in the channel's log, which the core
+//! reads them from, rather than in a table here, which a rewind of an earlier
+//! op would undo with them; the table of devices revoked here only refuses a
+//! second revocation.
 
 pub mod calls;
 pub mod names;
 
-use std::rc::Rc;
 
 use carbondb_service_bindings::error::{Result, ServiceError, bad_request, conflict, forbidden, not_found, unknown};
-use carbondb_service_bindings::{Db, HandlerContext, Package, Reply, migrations, signature};
+use carbondb_service_bindings::{Db, HandlerContext, Package, migrations, signature};
+use carbondb_service_bindings::context::{Context, after, settle};
 use names::{slugify, unique_slug};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -118,8 +121,6 @@ struct RefName {
   slug: String,
 }
 
-type Context = Rc<dyn HandlerContext>;
-
 fn entry(context: Context) {
   let resource = context.resource().to_string();
   match (context.method(), resource.as_str()) {
@@ -170,20 +171,6 @@ fn managing(context: Context, resource: String) {
     ("DELETE", resource) if resource.starts_with("/refs/") => settle(&context, unref(context.as_ref(), &resource["/refs/".len()..])),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
-}
-
-fn settle(context: &Context, result: Result<Value>) {
-  let _ = context.settle(result);
-}
-
-// Make an effect, then, if it succeeded, finish with what it answered.
-fn after(context: &Context, name: &str, input: Value, then: impl FnOnce(&Context, Value) -> Result<Value> + 'static) {
-  let caller = Rc::clone(context);
-  let reply: Reply = Box::new(move |output| {
-    let finished = output.and_then(|output| then(&caller, output));
-    settle(&caller, finished)
-  });
-  Rc::clone(context).effect(name, input, reply)
 }
 
 fn json_column(row: &Value, column: &str) -> Result<Vec<String>> {
@@ -391,47 +378,56 @@ fn members(db: &dyn Db) -> Result<Value> {
   Ok(json!(db.all("SELECT identity, access FROM member ORDER BY identity", &[])?))
 }
 
-// Remove a member, as a manager: cut off its devices, then take it off the
+// Remove a member, as a manager: revoke its devices, then take it off the
 // members and the managers.
 fn remove(context: Context, identity: String) {
   if let Err(error) = member(context.as_ref(), &identity) {
     return settle(&context, Err(error));
   }
-  cut_off(&context, identity)
+  revoke_member(&context, identity)
 }
 
 // Leave the channel, as a member of it, unless it is sealed: the same as being removed.
 fn leave(context: Context) {
   let leaving = acting(context.as_ref(), "Leaving a channel").and_then(|identity| unsealed(context.as_ref()).and(member(context.as_ref(), &identity)).map(|()| identity));
   match leaving {
-    Ok(identity) => cut_off(&context, identity),
+    Ok(identity) => revoke_member(&context, identity),
     Err(error) => settle(&context, Err(error)),
   }
 }
 
-// Cut off an identity's devices, past the ops this device had seen from
-// them: the `cutoff` effect names them, and the identity is no longer a member.
-fn cut_off(context: &Context, identity: String) {
-  after(context, "cutoff", json!({"identity": identity, "kind": "removed"}), move |context, cut| {
+// Revoke a member's access, past the ops this device had seen from its
+// devices: the `revoke` effect names them, and the identity is no longer a member.
+fn revoke_member(context: &Context, identity: String) {
+  after(context, "revoke", json!({"identity": identity, "kind": "member"}), move |context, revocation| {
     context.run("DELETE FROM member WHERE identity = ?", &[json!(identity)])?;
     let manage: Vec<String> = origin(context.as_ref())?.manage.into_iter().filter(|manager| *manager != identity).collect();
     context.run("UPDATE origin SET manage = ?", &[json!(manage)])?;
-    Ok(cut)
+    Ok(revocation)
   })
 }
 
-// Revoke one of the acting identity's own devices here, for good: the
-// `cutoff` effect checks the identity's list names it, and names the
-// highest op this device had seen from it.
+// Revoke one of the acting identity's own devices here, for good, unless it
+// already is: the `revoke` effect checks the identity's list names it, and
+// names the highest op this device had seen from it.
 fn revoke(context: Context) {
   #[derive(Deserialize)]
   #[serde(deny_unknown_fields)]
   struct Revoking {
     device: String,
   }
-  let revoking = acting(context.as_ref(), "Revoking a device").and_then(|identity| Ok((identity, serde_json::from_value::<Revoking>(context.input().clone())?)));
+  let revoking = acting(context.as_ref(), "Revoking a device").and_then(|identity| {
+    let Revoking { device } = serde_json::from_value(context.input().clone())?;
+    if !context.get("SELECT 1 AS present FROM revoked WHERE device = ?", &[json!(device)])?.is_null() {
+      return Err(conflict(format!("{device} is already revoked here")));
+    }
+    Ok((identity, device))
+  });
   match revoking {
-    Ok((identity, Revoking { device })) => after(&context, "cutoff", json!({"identity": identity, "kind": "revoked", "device": device}), |_, cut| Ok(cut)),
+    Ok((identity, device)) => after(&context, "revoke", json!({"identity": identity, "kind": "device", "device": device}), move |context, revocation| {
+      context.run("INSERT INTO revoked (device) VALUES (?)", &[json!(device)])?;
+      Ok(revocation)
+    }),
     Err(error) => settle(&context, Err(error)),
   }
 }

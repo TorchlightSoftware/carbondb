@@ -18,4 +18,4 @@ It does not stop a device's first op after a quiet spell from being dated back p
 
 ## To decide
 
-- Whether the check runs when a message is received, beside the hash and author checks, or when the op applies, beside cutoffs.
+- Whether the check runs when a message is received, beside the hash and author checks, or when the op applies, beside access.

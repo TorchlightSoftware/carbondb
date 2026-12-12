@@ -34,7 +34,7 @@ fn late(carbon: &Rc<crate::Carbon>, probe: &crate::ServiceStore, key: &str, inpu
 // What the last op made of its run, and the fetches it recorded.
 fn last(probe: &crate::ServiceStore) -> (Value, Vec<Made>) {
   let op = entries(probe).pop().unwrap();
-  let Some(Outcome::Applied { output, .. }) = results::of(probe.store(), &op.hash).unwrap() else { panic!("applied") };
+  let Some(OpResult { outcome: Outcome::Applied, output, .. }) = results::of(probe.store(), &op.hash).unwrap() else { panic!("applied") };
   (output, oplog::effects(probe.channel.log(), &op.hash).unwrap().unwrap_or_default())
 }
 

@@ -1,7 +1,8 @@
 -- [channel]: what the channel is, fixed by its first op, and whether it is
 -- sealed; the services it names, each with the names it calls; the channels
 -- it points to; its members, each an identity at an access level; and the
--- invitations not yet accepted, each until it expires.
+-- invitations not yet accepted, each until it expires; the devices
+-- revoked here, each once.
 CREATE TABLE origin (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   kind TEXT NOT NULL,
@@ -33,4 +34,7 @@ CREATE TABLE invitation (
   access TEXT NOT NULL,
   invited_by TEXT NOT NULL,
   expires INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE revoked (
+  device TEXT PRIMARY KEY
 ) WITHOUT ROWID;

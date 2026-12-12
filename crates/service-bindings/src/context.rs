@@ -69,6 +69,25 @@ pub trait HandlerContext: Db {
   fn settle(&self, result: Result<Value>) -> Result<()>;
 }
 
+// A handler context as a service's handlers pass it around.
+pub type Context = Rc<dyn HandlerContext>;
+
+// Settle a call with what its handler answers; a second answer is dropped.
+pub fn settle(context: &Context, result: Result<Value>) {
+  let _ = context.settle(result);
+}
+
+// Make an effect, then, if it succeeded, settle the call with what `then`
+// makes of its output.
+pub fn after(context: &Context, name: &str, input: Value, then: impl FnOnce(&Context, Value) -> Result<Value> + 'static) {
+  let caller = Rc::clone(context);
+  let reply: Reply = Box::new(move |output| {
+    let finished = output.and_then(|output| then(&caller, output));
+    settle(&caller, finished)
+  });
+  Rc::clone(context).effect(name, input, reply)
+}
+
 // A Rust service as its crate exports it: the `setup` that sets up its schema
 // on every open, and its entry point. What it asks of the host, its name,
 // binding, quota and effects, is in the service.toml its package carries.

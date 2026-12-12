@@ -6,8 +6,9 @@
 //!
 //! A service's ops apply one at a time, each in its transaction in this file:
 //! one store, one writer. Different services apply side by side, though their
-//! ops share their channel's log. `[@carbon]` runs in a store of its own in
-//! every channel, the system's being the system database.
+//! ops share their channel's log. Each of the core's local services,
+//! `[@carbon]` and `[@error]`, runs in a store of its own in every channel,
+//! the system's `[@carbon]`'s being the system database.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -95,16 +96,17 @@ impl ServiceStore {
   // The system's `[@carbon]` store, over the system database, whose file
   // holds a store's tables and, after them, the system database's own.
   pub fn system(channel: &Rc<Channel>, store: Store, system: &[Migration], carbon: Rc<Service>) -> Result<ServiceStore> {
-    let space = ServiceStore::over(channel, &channel.carbon(), store, &[MIGRATIONS, system].concat(), carbon_runs(&carbon))?;
+    let space = ServiceStore::over(channel, &channel.carbon(), store, &[MIGRATIONS, system].concat(), local_runs(&carbon))?;
     space.service.replace(Some(carbon));
     Ok(space)
   }
 
-  // A channel's `[@carbon]` store, running `[@carbon]` from the start.
-  pub fn carbon(channel: &Rc<Channel>, carbon: Rc<Service>) -> Result<ServiceStore> {
-    let id = channel.carbon();
-    let space = ServiceStore::over(channel, &id, Store::open(&channel.store_path(&id))?, MIGRATIONS, carbon_runs(&carbon))?;
-    space.service.replace(Some(carbon));
+  // A channel's store for one of the core's local services, set up at once:
+  // the core's own code, it needs no package to wait for.
+  pub fn local(channel: &Rc<Channel>, service: &Rc<Service>) -> Result<Rc<ServiceStore>> {
+    let id = channel.local(&service.name);
+    let space = Rc::new(ServiceStore::over(channel, &id, Store::open(&channel.store_path(&id))?, MIGRATIONS, local_runs(service))?);
+    space.set_up(service)?;
     Ok(space)
   }
 
@@ -295,8 +297,17 @@ impl Db for DbBinding {
 // The name `[@carbon]` goes by in every channel.
 pub const CARBON: &str = "@carbon";
 
-fn carbon_runs(carbon: &Service) -> Runs {
-  Runs { package: carbon.name.clone(), name: CARBON.into() }
+// The packages of the core's local services, each running in every channel
+// as `[@package]`.
+pub const LOCAL: [&str; 2] = ["carbon", crate::services::error::PACKAGE];
+
+// The package of the local service a name calls, `carbon` for `@carbon`.
+pub fn local_package(name: &str) -> Option<&str> {
+  name.strip_prefix('@').filter(|package| LOCAL.contains(package))
+}
+
+fn local_runs(service: &Service) -> Runs {
+  Runs { package: service.name.clone(), name: format!("@{}", service.name) }
 }
 
 // Where a store id leads when this device does not hold it.
@@ -333,7 +344,7 @@ mod tests {
   fn names_its_service_as_calls_name_it() {
     let (directory, space) = space();
     assert_eq!(space.called(), "[notes]");
-    let carbon = ServiceStore::carbon(&channel(&directory), Rc::new(crate::services::carbon::service())).unwrap();
+    let carbon = ServiceStore::local(&channel(&directory), &Rc::new(crate::services::carbon::service())).unwrap();
     assert_eq!(carbon.called(), "[@carbon]");
     assert!(carbon.answers(&Call::from_key("GET [@carbon]/status").unwrap()));
   }

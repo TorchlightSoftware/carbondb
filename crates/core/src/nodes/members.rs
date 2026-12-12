@@ -1,13 +1,13 @@
 //! Who holds a channel, in p2panda: the devices each of its members' lists
-//! names, at the member's access, but those revoked, and none the channel cut
-//! off (`crate::ops::cutoffs`). A channel records its members as identities
+//! names, at the member's access, but those revoked, and none whose access the
+//! channel revoked (`crate::ops::access`). A channel records its members as identities
 //! (`[channel]`), never their devices, which are each identity's list's to
 //! say (`lists`). p2panda adds and removes devices one by one, and only a
 //! member at `manage` does, so a device of a manager of the channel, whenever
 //! it is online, follows each member's list, adds the devices it names that
-//! the channel's space lacks, and removes those the channel cut off: as the
+//! the channel's space lacks, and removes those the channel revoked: as the
 //! channel is followed, as its members change, as a member's list changes,
-//! and as its cutoffs change. Their key bundles come from the list too.
+//! and as its access changes. Their key bundles come from the list too.
 //! Adding a device already added, or removing one already gone, changes
 //! nothing, so this also repairs what a crash cut short. It is best effort
 //! until p2panda lets an identity act as a group of its devices
@@ -36,20 +36,20 @@ struct Admitted {
 impl Carbon {
   // Match a channel's space to its members, when the identity whose node
   // follows it manages the channel: add the devices their lists name that it
-  // lacks, and remove those the channel cut off.
+  // lacks, and remove those the channel revoked.
   pub(crate) fn converge_members(self: &Rc<Self>, space: &str) {
     let Some(followed) = self.followed(space) else { return };
-    let planned = self.managed_members(space, &followed.identity).and_then(|members| Ok((members, self.channel(space)?.cutoffs()?.cut_devices())));
-    let (members, cut) = match planned {
-      Ok((Some(members), cut)) => (members, cut),
+    let planned = self.managed_members(space, &followed.identity).and_then(|members| Ok((members, self.channel(space)?.access()?.revoked_devices())));
+    let (members, revoked) = match planned {
+      Ok((Some(members), revoked)) => (members, revoked),
       Ok((None, _)) => return,
       Err(error) => return eprintln!("[carbondb] {space}: {}", error.message),
     };
     members.keys().for_each(|identity| self.follow_list(&followed.identity, identity));
     let changing = |device: &String| *device == followed.device || followed.changing.borrow().contains(device);
-    let listed = members.iter().flat_map(|(identity, access)| self.authors(identity).into_iter().filter(|(_, author)| !author.revoked).map(move |(device, author)| Admitted { device, bundle: author.bundle, access: *access }));
-    let admitted: Vec<Admitted> = listed.filter(|admitted| !cut.contains(&admitted.device) && !changing(&admitted.device)).collect();
-    let removed: Vec<String> = cut.into_iter().filter(|device| !changing(device)).collect();
+    let listed = members.iter().flat_map(|(identity, access)| self.authors(identity).into_iter().filter(|(_, author)| author.acting()).map(move |(device, author)| Admitted { device, bundle: author.bundle, access: *access }));
+    let admitted: Vec<Admitted> = listed.filter(|admitted| !revoked.contains(&admitted.device) && !changing(&admitted.device)).collect();
+    let removed: Vec<String> = revoked.into_iter().filter(|device| !changing(device)).collect();
     if admitted.is_empty() && removed.is_empty() {
       return;
     }

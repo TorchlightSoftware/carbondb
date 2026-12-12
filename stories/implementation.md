@@ -64,7 +64,7 @@ The long-term case still fits: peers who should call a channel's services remote
 None of this has run on real p2panda nodes yet. Each item is a design risk for replicated mode, so test it early:
 
 - rusqlite 0.39.0 beside a live p2panda node in one binary. So far it has only compiled and inverted a changeset beside sqlx-sqlite 0.9.0 in a scratch crate.
-- Ops at or below a removal cutoff reaching every replica (see [the backlog test](backlog/verify-replica-op-sets.md)).
+- Ops at or below a removal's revocation reaching every replica (see [the backlog test](backlog/verify-replica-op-sets.md)).
 - Rewind cost under realistic load: ops per service, how deep a late op lands, changeset storage and apply latency. Performance claims are measured, not estimated.
 
 ## Stack
@@ -97,7 +97,7 @@ Built single-node, and explained in [docs/architecture.md](../docs/architecture.
 - For now, a device that does not run the version an op names refuses that op (see [old ops](backlog/old-ops.md)).
 - The author comes from the signed envelope, never from a field on the call.
 - The op hash is computed over CarbonDB's signed envelope before the handler runs. An op's effects are not part of its call, so the hash does not cover them. It is separate from the p2panda operation hash, which does not exist yet at that point and covers ciphertext.
-- Ops relate through the hybrid logical clock, not through lists of other ops. The one exception is the per-device removal cutoff.
+- Ops relate through the hybrid logical clock, not through lists of other ops. The one exception is a revocation's per-device seq.
 - CarbonDB treats an op's input as opaque data. A handler error, including the service's own input validation, rejects the op.
 - The op log, aligned with p2panda, is the service's audit log.
 - GET is never an op. PUT and DELETE are idempotent and scoped to the path they name, and POST and PATCH promise nothing unless tagged. A POST may carry an optional tag such as `append`.
@@ -138,7 +138,7 @@ The steps for each op:
 Quotas and refusals:
 
 - A call refused on the author's device is not published.
-- A rejection on a later replica leaves the op in the log; its result records the refusal, on that device only, and `[@error]` reads it (see [rejected after merge](backlog/rejected-after-merge.md)).
+- A rejection on a later replica leaves the op in the log; its outcome there is an error, on that device only, and `[@error]` keeps why ([services.md](../docs/services.md#error)).
 - Every op stays in the log, so no data is lost. Each service gets a standard op history interface for finding a culprit op, such as a destructive offline edit, and reverting it. A revert is a new compensating op.
 - A handler that does more work than its service's `quota` allows rolls back, refused with a `422` on every replica alike, since the work is counted, not timed. Only side effects are timed: a `call` past its caller's timeout for it is answered with a `504`, recorded like any other answer, and the op it posted is refused on its first run and never published (see [lifecycle.md](../docs/lifecycle.md#quota-and-timeouts)).
 
@@ -239,7 +239,7 @@ Built, in both directions, as [docs/sync.md](../docs/sync.md#joining) explains: 
 
 ## Removing a member and leaving
 
-Built, with revoking a device, as [docs/architecture.md](../docs/architecture.md#removing-a-member-leaving-and-revoking-a-device) explains: each records a cutoff, a position in each device's p2panda log, and every replica refuses what it cuts off past it. Still open:
+Built, with revoking a device, as [docs/architecture.md](../docs/architecture.md#removing-a-member-leaving-and-revoking-a-device) explains: each records a revocation, a position in each device's p2panda log, and every replica denies what it covers past it. Still open:
 
 - p2panda discards a message whose author has lost write access by the time it is processed, so a message concurrent with a removal could survive on one replica and vanish on another ([backlog](backlog/verify-replica-op-sets.md)).
 - Removing someone from a company removes them from its teams, through `cascade` ([backlog](backlog/remove-member.md)).
@@ -270,7 +270,7 @@ mode = "ref"   # the default; or "all", "manual", or "none" for single-node
 
 It also returns the name and `peers`, the devices this one has synced with and when, its lifecycle `state` (and `error` once stopped), and for a channel its kind and `services: [{name, access, sync, state}]`. It cannot know about peers it has never met. p2panda's `created` resolves for a non-member once the space arrives, and `joined` never resolves for one, so neither can be awaited without a timeout.
 
-During a partition, GETs read the local copy, and writes apply locally and publish later if the last known access allows them. If the member was removed meanwhile, the cutoff discards them. A call on a `waiting` service is rejected.
+During a partition, GETs read the local copy, and writes apply locally and publish later if the last known access allows them. If the member was removed meanwhile, the revocation denies them. A call on a `waiting` service is rejected.
 
 ## Core and runtime
 

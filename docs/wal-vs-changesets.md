@@ -71,5 +71,5 @@ A column the table gained since the reader's place keeps its current value, or i
 
 ## What this leaves open
 
-- **Pruning.** Changesets and the op log grow until a horizon lets a device drop what is older than its cutoff; that is decided separately ([old ops](../stories/backlog/old-ops.md)).
+- **Pruning.** Changesets and the op log grow until a horizon lets a device drop what lies behind its cutlines; that is decided separately ([old ops](../stories/backlog/old-ops.md)).
 - **Measuring on phones.** The numbers above are from one laptop.

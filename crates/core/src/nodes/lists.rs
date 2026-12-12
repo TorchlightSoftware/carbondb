@@ -10,8 +10,9 @@
 //!
 //! A list whose authors change offers the messages held for an unlisted
 //! device again (`receive`), has the channels this device manages add the
-//! devices it now names and drop those it revoked (`members`), and answers
-//! whoever waits for a device to be listed.
+//! devices it now names and drop those it revoked (`members`), has each
+//! channel this device holds revoke the devices its identity's list revoked
+//! (`revocations`), and answers whoever waits for a device to be listed.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use carbondb_svc_list::facts::{self, Author, Entry, Signed};
+use carbondb_svc_list::facts::{self, Author, Entry, Fact, Signed};
 use p2panda::streams::{StreamEvent, StreamFrom, StreamPublisher, StreamSubscription};
 use p2panda::{Hash, Topic};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -98,8 +99,14 @@ impl Carbon {
     self.list_stream(identity, list, Box::new(|_| {}));
   }
 
-  // Publish an entry to its list's stream by an identity's node, answering once p2panda has taken it.
+  // Publish an entry to its list's stream by an identity's node, answering
+  // once p2panda has taken it. An entry revoking a device goes out after the
+  // channels the identity holds here have recorded their revocations of it
+  // (`crate::nodes::revocations`).
   pub(crate) fn publish_entry(self: &Rc<Self>, identity: &str, entry: Entry, reply: Reply) {
+    if let Fact::Revoked { device } = &entry.fact {
+      self.revoke_in_held_channels(identity, device);
+    }
     let carbon = Rc::clone(self);
     self.list_stream(identity, &entry.list.clone(), Box::new(move |publisher| {
       let publisher = match publisher {
@@ -187,7 +194,7 @@ impl Carbon {
   }
 
   // An entry arrived on a list's stream: once its authors change, what waits on them goes on.
-  fn list_arrived(self: &Rc<Self>, list: &str, signed: Signed) {
+  pub(crate) fn list_arrived(self: &Rc<Self>, list: &str, signed: Signed) {
     let before = self.authors(list);
     {
       let mut arrived = self.nodes.lists.arrived.borrow_mut();
@@ -216,7 +223,10 @@ impl Carbon {
       then.into_iter().for_each(|then| then(true));
     }
     self.offer_all_held();
-    self.nodes.spaces.followed_ids().iter().for_each(|space| self.converge_members(space));
+    for space in self.nodes.spaces.followed_ids() {
+      self.converge_members(&space);
+      self.revoke_as_listed(&space);
+    }
   }
 }
 

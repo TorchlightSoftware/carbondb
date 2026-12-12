@@ -146,6 +146,22 @@ fn a_watch_shows_the_state_a_rewind_settles_on() {
 }
 
 #[test]
+fn an_op_refused_until_a_late_op_lets_it_apply_has_its_error_reverted_and_a_watch_on_it_shows_each_change() {
+  let (_directory, carbon) = device();
+  let seen = Rc::new(std::cell::RefCell::new(vec![]));
+  let seeing = Rc::clone(&seen);
+  let listed = move |refusals: crate::error::Result<Value>| -> Vec<Value> { refusals.unwrap().as_array().unwrap().iter().map(|refusal| json!([refusal["input"], refusal["reverted"].is_u64()])).collect() };
+  carbon.watch(ROOM, None, "GET [@error]/all", Rc::new(move |refusals| seeing.borrow_mut().push(listed(refusals)))).unwrap();
+  let edit = script(20, json!([{"replace": ["a", "b"]}]));
+  receive(&carbon, row(&carbon, &edit));
+  receive(&carbon, row(&carbon, &script(10, json!([{"insert": "a"}]))));
+
+  let mut changes = seen.borrow().clone();
+  changes.dedup();
+  assert_eq!(changes, vec![vec![], vec![json!([edit.input, false])], vec![json!([edit.input, true])]], "refused once the edit arrives, reverted once the note it edits arrives and it applies");
+}
+
+#[test]
 fn a_late_insert_of_another_row_applies_in_place_and_nothing_re_runs() {
   let (_directory, carbon) = device();
   let seen = Rc::new(std::cell::RefCell::new(vec![]));
@@ -180,7 +196,7 @@ fn a_call_made_after_receiving_an_op_sorts_after_it() {
   call_now(&carbon, &space, &Actor { identity: Some("alice".into()), device: Some("pixel".into()) }, "POST [notes]/run", json!({"do": [{"read": true}]})).unwrap();
   let ops = entries(&space);
   assert!(ops[1].time > future);
-  assert_eq!(results::of(space.store(), &ops[1].hash).unwrap(), Some(Outcome::Applied { output: json!([["a"]]), calls: json!([]) }));
+  assert_eq!(results::of(space.store(), &ops[1].hash).unwrap(), Some(OpResult { outcome: Outcome::Applied, output: json!([["a"]]), calls: json!([]) }));
 }
 
 #[test]
@@ -216,7 +232,7 @@ fn a_carbon_op_replays_on_another_replica_without_making_its_effects_again() {
   for row in oplog::rows(one.channel(&room).unwrap().log()).unwrap() {
     now(|received| two.receive(&room, row, received)).unwrap();
   }
-  let carbon_ops = two.carbon_store(&replica).unwrap();
+  let carbon_ops = two.local_store(&replica, "carbon").unwrap();
   assert_eq!((logged(&carbon_ops), outcomes(&carbon_ops)), (vec!["POST [@carbon]/services".to_string(); 2], vec![Ok(()); 2]), "each [@carbon] op applied, replaying its recorded effects");
   assert!(!replica.store_path(&added).exists(), "replaying `create` made no store");
   assert_eq!(two.named(&room, "jots").unwrap(), added, "[channel] names the service with the id its first run created");

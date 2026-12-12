@@ -8,17 +8,16 @@ CREATE TABLE IF NOT EXISTS carbon_pointer (
 ) WITHOUT ROWID;
 
 -- Results: what this device did with each op addressed to this service, keyed
--- by the op's hash. An op is applied, with its output, or refused, with its
--- service error; either way with the calls it made, the tables and rows it
--- read, and its changeset, its undo record, whose tables are its write set. A
--- refused op rolled its writes back, so its changeset is empty. Results never
--- leave this device, and a rewind replaces them. The pointers with no result
--- yet are pending.
+-- by the op's hash. An op is applied, with its output, or not, an error or
+-- denied, why being `[@error]`'s to keep; either way with the calls it made,
+-- the tables and rows it read, and its changeset, its undo record, whose
+-- tables are its write set. An op that did not apply rolled its writes back,
+-- so its changeset is empty. Results never leave this device, and a rewind
+-- replaces them. The pointers with no result yet are pending.
 CREATE TABLE IF NOT EXISTS carbon_result (
   hash TEXT PRIMARY KEY,
-  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'refused')),
+  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'error', 'denied')),
   output TEXT,
-  error TEXT,
   calls TEXT NOT NULL,
   read_set TEXT NOT NULL DEFAULT '[]',
   changeset BLOB NOT NULL DEFAULT x''

@@ -10,15 +10,17 @@
 //! accepts; or it welcomes one that asked, scanning the code that device
 //! shows (`POST /welcome`). An accepted invitation becomes a welcome on the
 //! device that made it. A device lost or stolen is revoked (`DELETE
-//! /devices/:pubkey`): its list says so, and every channel the identity holds
-//! cuts it off past the ops it had seen from it, by the `revoke` effect. What
-//! reaches another device is an effect, which only the builtin services make.
+//! /devices/:pubkey`): its list says so, and every device of the identity
+//! then records its revocation in each channel it holds, past the ops it had
+//! seen from it (`POST [channel]/revoke`). What reaches another device is an
+//! effect, which only the builtin services make.
 //! Only the identity itself makes these calls.
 
 use std::rc::Rc;
 
 use carbondb_service_bindings::error::{Result, ServiceError, bad_request, conflict, forbidden, not_found, unknown};
-use carbondb_service_bindings::{Db, HandlerContext, Package, Reply, migrations};
+use carbondb_service_bindings::{Db, HandlerContext, Package, migrations};
+use carbondb_service_bindings::context::{Context, after, settle};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -75,8 +77,6 @@ pub struct Device {
   pub tags: Vec<String>,
 }
 
-type Context = Rc<dyn HandlerContext>;
-
 fn entry(context: Context) {
   let resource = context.resource().to_string();
   match (context.method(), resource.as_str()) {
@@ -102,20 +102,6 @@ fn as_itself(context: Context, resource: String) {
     ("DELETE", resource) if resource.starts_with("/devices/") => revoke(context, resource["/devices/".len()..].to_string()),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
-}
-
-fn settle(context: &Context, result: Result<Value>) {
-  let _ = context.settle(result);
-}
-
-// Make an effect, then, if it succeeded, finish with what it answered.
-fn after(context: &Context, name: &str, input: Value, then: impl FnOnce(&Context, Value) -> Result<Value> + 'static) {
-  let caller = Rc::clone(context);
-  let reply: Reply = Box::new(move |output| {
-    let finished = output.and_then(|output| then(&caller, output));
-    settle(&caller, finished)
-  });
-  Rc::clone(context).effect(name, input, reply)
 }
 
 // The identity's founding entry, written once, with its first device, which
@@ -258,8 +244,10 @@ fn rename(context: &dyn HandlerContext, pubkey: &str) -> Result<Value> {
   Ok(json!({"pubkey": pubkey, "name": name, "tags": tags}))
 }
 
-// Revoke a device: it is no longer noted here, its list revokes it, and the
-// `revoke` effect has each channel the identity holds on this device cut it off.
+// Revoke a device: it is no longer noted here, and its list revokes it.
+// Every device of the identity then revokes it in each channel it holds,
+// this one before the list's entry goes out (`crate::nodes::revocations` in
+// the core).
 fn revoke(context: Context, pubkey: String) {
   match context.run("DELETE FROM device WHERE pubkey = ?", &[json!(pubkey)]) {
     Ok(0) => return settle(&context, Err(not_found(format!("No device {pubkey} acts for this identity")))),
@@ -268,10 +256,7 @@ fn revoke(context: Context, pubkey: String) {
   }
   let caller = Rc::clone(&context);
   Rc::clone(&context).callsync("POST [list]/revoke", json!({"device": pubkey}), Box::new(move |listed| {
-    if let Err(error) = listed {
-      return settle(&caller, Err(error));
-    }
-    after(&caller, "revoke", json!({"device": pubkey}), move |_, _| Ok(json!({"pubkey": pubkey, "revoked": true})))
+    settle(&caller, listed.map(|_| json!({"pubkey": pubkey, "revoked": true})))
   }))
 }
 

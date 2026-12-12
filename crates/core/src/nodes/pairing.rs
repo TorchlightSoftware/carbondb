@@ -41,6 +41,7 @@ use crate::calls::service_call::ServiceCall;
 use crate::carbon::{Cancel, Carbon};
 use crate::channels::channel::Channel;
 use crate::error::{Result, bad_request, forbidden, internal, not_found, single_node};
+use carbondb_svc_list::facts::{Entry, Fact};
 use crate::hash::to_hex;
 use crate::keys;
 use crate::ops::clock;
@@ -581,18 +582,22 @@ pub(crate) fn welcome_effect(caller: Rc<ServiceCall>, input: Value, timeout: Dur
 }
 
 // The `publish` effect: `[list]` publishes an entry to its list's stream, by
-// the acting identity's node; a device that does not sync has nowhere to publish.
+// the acting identity's node. A device that does not sync has nowhere to
+// publish, and revokes no device, since no channel of its has another device
+// to deny the revoked one's ops.
 pub(crate) fn publish_effect(caller: Rc<ServiceCall>, input: Value, timeout: Duration, reply: Reply) {
+  let entry: Entry = match serde_json::from_value(input["entry"].clone()) {
+    Ok(entry) => entry,
+    Err(error) => return reply(Err(error.into())),
+  };
   if caller.carbon().config.sync == crate::config::SyncMode::None {
-    return reply(Ok(json!({"published": false})));
+    return reply(match entry.fact {
+      Fact::Revoked { .. } => Err(single_node("Revoking a device")),
+      _ => Ok(json!({"published": false})),
+    });
   }
-  let reply = timed(caller.carbon(), "publish", timeout, reply);
-  let published = (|| -> Result<(String, carbondb_svc_list::facts::Entry)> {
-    let identity = caller.actor.identity.clone().ok_or_else(|| forbidden("Publishing needs an acting identity"))?;
-    Ok((identity, serde_json::from_value(input["entry"].clone())?))
-  })();
-  match published {
-    Ok((identity, entry)) => caller.carbon().publish_entry(&identity, entry, reply),
-    Err(error) => reply(Err(error)),
+  match caller.actor.identity.clone() {
+    Some(identity) => caller.carbon().publish_entry(&identity, entry, timed(caller.carbon(), "publish", timeout, reply)),
+    None => reply(Err(forbidden("Publishing needs an acting identity"))),
   }
 }

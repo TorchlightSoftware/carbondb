@@ -11,7 +11,9 @@
 //! table that run read.
 //!
 //! Stopping or resuming a space changes what every GET answers, so every
-//! watch on it runs again. A write from the app is answered only once the
+//! watch on it runs again; and any change of a space's RunState runs again
+//! every watch on its channel's `[@carbon]`, whose status reports it. A write
+//! from the app is answered only once the
 //! watches its commit owes a run have run, so after the call every watched
 //! view already shows it: those that read a table it wrote, and those in
 //! flight when it landed, which are judged when they answer. A GET commits
@@ -228,19 +230,29 @@ impl Carbon {
     owed
   }
 
-  // Move a space to a RunState and tell whoever listens. Stopping or resuming
-  // changes what every GET answers, so every watch on it runs again.
-  // Returns the watches it ran again.
+  // Move a space to a RunState and tell whoever listens. A change runs again
+  // the watches on its channel's `[@carbon]`, whose status reports it; stopping
+  // or resuming changes what every GET answers, so every watch on the space
+  // runs again too. Returns the watches on the space it ran again.
   pub(crate) fn set_run_state(self: &Rc<Self>, space: &ServiceStore, state: RunState) -> Vec<WatchId> {
-    let stopping_or_resuming = is_stopped(&space.run_state()) != is_stopped(&state);
+    let before = space.run_state();
     space.set_run_state(state.clone());
     for listener in self.watches.listening(&space.id) {
       listener(&state);
     }
-    if !stopping_or_resuming {
+    if before != state {
+      self.rerun_all(&space.channel.carbon());
+    }
+    if is_stopped(&before) == is_stopped(&state) {
       return vec![];
     }
-    let watches = self.watches.on(&space.id);
+    self.rerun_all(&space.id)
+  }
+
+  // Run every watch on a space again, now that what all its GETs answer has
+  // changed. Returns the watches it ran again.
+  fn rerun_all(self: &Rc<Self>, space: &str) -> Vec<WatchId> {
+    let watches = self.watches.on(space);
     for (_, watch) in &watches {
       watch.reads.replace_with(|reads| reads.outdated());
       self.rerun(watch);

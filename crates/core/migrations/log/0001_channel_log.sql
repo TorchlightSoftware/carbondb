@@ -21,23 +21,14 @@ CREATE TABLE IF NOT EXISTS carbon_oplog (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS carbon_oplog_cause ON carbon_oplog (cause);
 
--- What last became of each op on this device, applied or refused, as its
--- service recorded it: what a cause's calls follow, what decides whether an
--- op is published, and whether a removal cuts off ops. A rewind that makes an
--- op pending again leaves it, until the op's next run settles.
+-- What last became of each op on this device: applied; an error, the service
+-- or the core giving why, which `[@error]` keeps; or denied, the channel
+-- having taken its device's access away before it, which the core decides
+-- again whenever the channel's membership changes. It is what a cause's calls
+-- follow, what decides whether an op is published, and whether a removal
+-- counts. Taking an op up again leaves it until its next run settles; a late
+-- op's rewind forgets it.
 CREATE TABLE IF NOT EXISTS carbon_outcome (
   hash TEXT PRIMARY KEY,
-  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'refused'))
-) WITHOUT ROWID;
-
--- Messages that failed the check every received op passes, kept as evidence
--- and never applied: keyed by their p2panda operation hash, since the op hash
--- they claim is unproven, with the signed operation, its p2panda author, when
--- it arrived and which check it failed.
-CREATE TABLE IF NOT EXISTS carbon_error (
-  operation TEXT PRIMARY KEY,
-  author TEXT NOT NULL,
-  arrived INTEGER NOT NULL,
-  failed TEXT NOT NULL,
-  signed TEXT NOT NULL
+  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'error', 'denied'))
 ) WITHOUT ROWID;

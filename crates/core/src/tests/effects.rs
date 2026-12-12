@@ -68,9 +68,11 @@ fn a_refused_founding_leaves_no_channel_or_service_behind() {
   assert_eq!(refused.details, Some(json!({"table": "hit"})));
   let mut files: Vec<String> = std::fs::read_dir(directory.path().join("data")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).filter(|name| !name.ends_with("-wal") && !name.ends_with("-shm")).collect();
   files.sort();
-  assert_eq!(files, ["system.db", "system.log.db"], "nothing of the identity is left: its directory is gone");
+  assert_eq!(files, ["system.db", "system.error.db", "system.log.db"], "nothing of the identity is left: its directory is gone, and the system's [@error] keeps why");
   let held = carbon.system().store().reader().unwrap().all("SELECT id FROM carbon_system_identity", &[]).unwrap();
   assert_eq!(held, Vec::<Value>::new());
+  let founding = entries(carbon.system()).last().unwrap().hash.clone();
+  assert_eq!(error_of(carbon.system(), &founding).map(|(by, error)| (by, error.details)), Some((crate::services::error::By::Service, Some(json!({"table": "hit"})))));
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn a_received_op_replays_the_effects_its_row_carries_and_one_beyond_them_is_unre
   let answered = Made { name: "call".into(), input: json!({"key": "GET [jots]/texts"}), output: Ok(json!(["from the author"])) };
   late(&carbon, &notes, json!([{"call": "GET [jots]/texts"}, {"call": "GET [jots]/texts", "catch": true}]), Some(vec![answered]));
   let op = &entries(&notes)[0];
-  let Some(Outcome::Applied { output, .. }) = results::of(notes.store(), &op.hash).unwrap() else { panic!("applied") };
+  let Some(OpResult { outcome: Outcome::Applied, output, .. }) = results::of(notes.store(), &op.hash).unwrap() else { panic!("applied") };
   assert_eq!(output, json!([["from the author"], {"error": 503}]));
   assert_eq!(logged(&jots), Vec::<String>::new());
 }

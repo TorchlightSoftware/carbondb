@@ -16,7 +16,7 @@ use super::spaces::{Arrival, Followed};
 use crate::carbon::Carbon;
 use crate::error::{Result, internal};
 use crate::ops::oplog::{self, LogRow};
-use crate::ops::{cutoffs, published};
+use crate::ops::{access, published};
 
 impl Carbon {
   // Publish this device's publishable ops in a channel that are not yet published.
@@ -52,7 +52,7 @@ impl Carbon {
   }
 
   // p2panda handed back one of this device's ops as it published it: its seq
-  // is recorded, and it is published. A cutoff it carries is now in p2panda.
+  // is recorded, and it is published. A revocation it carries is now in p2panda.
   pub(crate) fn published(self: &Rc<Self>, followed: &Followed, arrival: &Arrival) {
     let hash = &arrival.row.op.hash;
     let channel = match self.channel(&arrival.space).and_then(|channel| oplog::record_seq(channel.log(), hash, arrival.seq).map(|()| channel)) {
@@ -61,8 +61,8 @@ impl Carbon {
     };
     followed.publishing.borrow_mut().remove(hash);
     followed.ack(arrival.operation);
-    if arrival.row.effects.as_deref().is_some_and(cutoffs::carried) {
-      self.cutoffs_changed(&channel);
+    if arrival.row.effects.as_deref().is_some_and(access::carried) {
+      self.access_changed(&channel);
     }
   }
 }

@@ -2,12 +2,15 @@
 //! directory with the scripted test service `[notes]` (`notes`), an identity
 //! on it, and a way to make a call and read its answer at once. The host's
 //! timers and tasks run as the test drives them (`tasks`), and the world
-//! outside is an HTTP server of the test's own (`outside`).
+//! outside is an HTTP server of the test's own (`outside`); the network, a
+//! relay of its own on localhost (`network`).
 
+mod network;
 mod notes;
 mod outside;
 mod tasks;
 
+pub use network::*;
 pub use notes::*;
 pub use outside::*;
 pub use tasks::*;
@@ -145,6 +148,16 @@ pub fn left(space: &ServiceStore, op: crate::Op) {
 // The ops addressed to a store, from its channel's log, in the shared order.
 pub fn entries(space: &ServiceStore) -> Vec<crate::Op> {
   crate::ops::oplog::addressed(space.channel.log(), &space.runs.name).unwrap()
+}
+
+// Why an op did not apply in a space's channel, and who said so, as its
+// `[@error]` keeps it, read from its file.
+pub fn error_of(space: &ServiceStore, hash: &str) -> Option<(crate::services::error::By, crate::ServiceError)> {
+  let path = space.channel.store_path(&space.channel.local(crate::services::error::PACKAGE));
+  let reader = crate::store::Reader::open(&path).unwrap();
+  let kept = crate::services::error::of(&reader, hash).unwrap();
+  reader.end().unwrap();
+  kept
 }
 
 pub fn alice(carbon: &Rc<Carbon>) -> Identity {

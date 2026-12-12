@@ -1,7 +1,8 @@
-//! Cutoffs on a replica: a removal, a leave or a revocation refuses the ops
-//! of the devices it cuts off past the seq it names, whatever order they
-//! arrive in, until the identity is welcomed back; and a removal refused on
-//! its merits cuts off nothing.
+//! Access on a replica: a removal, a leave or a device's revocation denies
+//! the ops of the devices it covers past the seq it names, whatever order
+//! they arrive in, until the identity is welcomed back; a removal that fails
+//! on its merits revokes nothing; and of two revocations of one device the
+//! earlier decides.
 
 use super::*;
 use crate::channels::service::Runs;
@@ -62,9 +63,9 @@ fn removal(time: u64, by: (&'static str, &'static str, u64), seen: u64) -> Sent 
 
 // Someone removes a member, having seen its device up to a seq.
 fn removing(time: u64, by: (&'static str, &'static str, u64), (member, device): (&'static str, &'static str), seen: u64) -> Sent {
-  let cut = json!({"identity": member, "kind": "removed", "devices": {device: seen}});
+  let revocation = json!({"identity": member, "kind": "member", "devices": {device: seen}});
   let key = if member == "bob" { "DELETE [channel]/members/bob" } else { "DELETE [channel]/members/alice" };
-  making(sent(time, by, key, Value::Null), "cutoff", json!({"identity": member, "kind": "removed"}), cut)
+  making(sent(time, by, key, Value::Null), "revoke", json!({"identity": member, "kind": "member"}), revocation)
 }
 
 // A ref a manager adds to the room.
@@ -113,7 +114,7 @@ fn state(carbon: &Rc<Carbon>) -> Value {
   let (room, notes) = (carbon.opened(ROOM).unwrap(), carbon.opened(NOTES).unwrap());
   until(|| settled(&room) && settled(&notes));
   let read = |db: &dyn Db, sql: &str| db.all(sql, &[]).unwrap();
-  let settled = |space: &crate::ServiceStore| -> Vec<Value> { entries(space).iter().map(|op| json!([op.key, op.device, match results::of(space.store(), &op.hash).unwrap() { Some(Outcome::Applied { .. }) => json!("applied"), Some(Outcome::Refused { error, .. }) => json!(error.code), None => json!("pending") }])).collect() };
+  let settled = |space: &crate::ServiceStore| -> Vec<Value> { entries(space).iter().map(|op| json!([op.key, op.device, match results::of(space.store(), &op.hash).unwrap().map(|result| result.outcome) { Some(Outcome::Applied) => json!("applied"), Some(outcome) => json!([outcome.name(), error_of(space, &op.hash).map(|(by, error)| (by, error.code))]), None => json!("pending") }])).collect() };
   json!({
     "notes": texts(&notes.store().reader().unwrap()).unwrap(),
     "refs": read(&room.store().reader().unwrap(), "SELECT channel FROM ref ORDER BY channel"),
@@ -126,7 +127,7 @@ fn state(carbon: &Rc<Carbon>) -> Value {
 // Deliver a scenario's ops in the shared order, and in each rotation of it
 // and of its reverse, checking every replica settles the same, holding the
 // notes and refs expected.
-fn settles(name: &str, sent: &[Sent], notes: Value, refs: Value) {
+fn settles(name: &str, sent: &[Sent], notes: Value, refs: Value) -> Value {
   let (_directory, author) = device();
   let rows: Vec<LogRow> = sent.iter().map(|sent| row(&author, sent)).collect();
   let (_in_order, in_order) = replica(&rows.iter().collect::<Vec<_>>());
@@ -139,20 +140,23 @@ fn settles(name: &str, sent: &[Sent], notes: Value, refs: Value) {
     let (_directory, carbon) = replica(&order.iter().map(|at| &rows[*at]).collect::<Vec<_>>());
     assert_eq!(state(&carbon), expected, "{name}: delivered in order {order:?}");
   }
+  expected
 }
 
 #[test]
 fn a_removal_refuses_the_ops_of_the_member_past_what_the_remover_had_seen_whatever_order_they_arrive_in() {
   let bob = |seq| ("bob", "b1", seq);
-  settles(
+  let settled = settles(
     "removed",
     &[origin(), note(10, bob(0), "seen"), reference(11, bob(1), "seen-ref"), note(15, bob(2), "unseen"), reference(16, bob(3), "unseen-ref"), removal(20, ("alice", "a1", 1), 1), note(30, bob(4), "after")],
     json!(["seen"]),
     json!([{"channel": "seen-ref"}]),
   );
+  let notes: Vec<Value> = settled["settled"][1].as_array().unwrap().iter().map(|op| op[2].clone()).collect();
+  assert_eq!(notes, vec![json!("applied"), json!(["denied", ["core", "DENIED"]]), json!(["denied", ["core", "DENIED"]])], "bob's notes past what alice had seen are denied by the core");
 }
 
-// Two managers removing each other concurrently each cut off the other's
+// Two managers removing each other concurrently each revoke the other's
 // removal: the later in the shared order wins on every replica, since the
 // earlier is decided while the later is still undecided, and counts.
 #[test]
@@ -167,7 +171,7 @@ fn of_two_managers_removing_each_other_the_later_removal_wins_whatever_order_the
 
 // Two managers removing the same member concurrently, each having seen
 // its log up to a different op: the earlier in the shared order sets the
-// cutoff, and the later finds it no longer a member and cuts off nothing.
+// revocation, and the later finds it no longer a member and revokes nothing.
 #[test]
 fn of_two_managers_removing_the_same_member_the_earlier_removal_decides_which_of_its_ops_stay_whatever_order_they_arrive_in() {
   let bob = |seq| ("bob", "b1", seq);
@@ -177,7 +181,7 @@ fn of_two_managers_removing_the_same_member_the_earlier_removal_decides_which_of
 }
 
 #[test]
-fn a_removal_refused_on_its_merits_cuts_off_nothing() {
+fn a_removal_that_fails_on_its_merits_revokes_nothing() {
   let bob = |seq| ("bob", "b1", seq);
   settles(
     "refused",
@@ -198,15 +202,30 @@ fn an_identity_welcomed_back_writes_again_from_its_welcome_on() {
   );
 }
 
+// A device of bob's revoking another, at a time, having seen it up to a seq.
+fn revocation(time: u64, by: (&'static str, &'static str, u64), device: &str, seen: u64) -> Sent {
+  let recorded = json!({"identity": "bob", "kind": "device", "devices": {device: seen}});
+  making(sent(time, by, "POST [channel]/revoke", json!({"device": device})), "revoke", json!({"identity": "bob", "kind": "device", "device": device}), recorded)
+}
+
 #[test]
-fn a_revoked_device_is_cut_off_past_what_the_revoker_had_seen_and_the_identity_writes_on() {
-  let revoke = making(sent(20, ("bob", "b1", 1), "POST [channel]/revoke", json!({"device": "b2"})), "cutoff", json!({"identity": "bob", "kind": "revoked", "device": "b2"}), json!({"identity": "bob", "kind": "revoked", "devices": {"b2": 0}}));
+fn a_revoked_device_is_denied_past_what_the_revoker_had_seen_and_the_identity_writes_on() {
   settles(
     "revoked",
-    &[origin(), note(10, ("bob", "b2", 0), "seen"), note(15, ("bob", "b2", 1), "stolen"), note(12, ("bob", "b1", 0), "phone"), revoke, note(30, ("bob", "b1", 2), "phone later"), welcome(40, 1), note(50, ("bob", "b2", 2), "stolen later")],
+    &[origin(), note(10, ("bob", "b2", 0), "seen"), note(15, ("bob", "b2", 1), "stolen"), note(12, ("bob", "b1", 0), "phone"), revocation(20, ("bob", "b1", 1), "b2", 0), note(30, ("bob", "b1", 2), "phone later"), welcome(40, 1), note(50, ("bob", "b2", 2), "stolen later")],
     json!(["phone", "phone later", "seen"]),
     json!([]),
   );
+}
+
+// Two of bob's devices revoking a third, each having seen it up to a
+// different op: the earlier in the shared order decides, and the later fails
+// on its merits, so the ops only the earlier had seen stay.
+#[test]
+fn of_two_revocations_of_one_device_the_earlier_decides_which_of_its_ops_stay_whatever_order_they_arrive_in() {
+  let ops = |laptop_at, tablet_at| [origin(), note(10, ("bob", "b2", 0), "seen"), note(12, ("bob", "b2", 1), "seen by the laptop"), revocation(laptop_at, ("bob", "b1", 0), "b2", 1), revocation(tablet_at, ("bob", "b3", 0), "b2", 0), note(30, ("bob", "b2", 2), "after")];
+  settles("the laptop revokes it first", &ops(20, 21), json!(["seen", "seen by the laptop"]), json!([]));
+  settles("the tablet revokes it first", &ops(21, 20), json!(["seen"]), json!([]));
 }
 
 #[test]
@@ -221,7 +240,7 @@ fn a_removed_member_is_no_longer_a_member_or_a_manager() {
 #[test]
 fn a_device_whose_identity_left_drops_its_copy_of_the_channel_and_each_of_its_services() {
   let (_directory, author) = device();
-  let leave = making(sent(20, ("alice", "a1", 1), "POST [channel]/leave", Value::Null), "cutoff", json!({"identity": "alice", "kind": "removed"}), json!({"identity": "alice", "kind": "removed", "devices": {"a1": 0}}));
+  let leave = making(sent(20, ("alice", "a1", 1), "POST [channel]/leave", Value::Null), "revoke", json!({"identity": "alice", "kind": "member"}), json!({"identity": "alice", "kind": "member", "devices": {"a1": 0}}));
   let rows: Vec<LogRow> = [origin(), leave].iter().map(|sent| row(&author, sent)).collect();
   let (directory, carbon) = replica(&rows.iter().collect::<Vec<_>>());
   until(|| carbon.opened(ROOM).is_none());

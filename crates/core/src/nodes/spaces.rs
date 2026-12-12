@@ -5,8 +5,10 @@
 //! joined when this device loads it; either way it is followed, until a
 //! `[@carbon]` op that created it fails:
 //! what arrives on it reaches the core's thread, which acknowledges each
-//! message once it has dealt with it (`crate::nodes::receive`), and this
-//! device's applied ops are published to it from the op log (`publish`).
+//! message once it has dealt with it (`crate::nodes::receive`), with each
+//! sync session with another device as it starts and ends, in the order
+//! p2panda gave them (`crate::nodes::revocations`); and this device's applied
+//! ops are published to it from the op log (`publish`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +29,7 @@ use crate::error::{Result, bad_request, internal};
 use crate::hash::to_hex;
 use crate::channels::channel::held_in;
 use crate::ops::oplog::LogRow;
+use super::revocations::Revoking;
 
 // A channel's p2panda space, as the core holds it: the space, the
 // identity whose node syncs it and this device's key in it, where
@@ -44,6 +47,8 @@ pub(crate) struct Followed {
   pub(crate) held: RefCell<Vec<Held>>,
   // The devices being added or removed as members now (`crate::nodes::members`).
   pub(crate) changing: RefCell<HashSet<String>>,
+  // The revocations this device is about to record here, by the device revoked (`crate::nodes::revocations`).
+  pub(crate) revoking: RefCell<HashMap<String, Revoking>>,
 }
 
 // A message held unacknowledged, and whether it fails once held too long, its device still unlisted.
@@ -74,13 +79,35 @@ pub(crate) struct Arrival {
   pub signed: String,
 }
 
-// The p2panda spaces followed, by channel id, and the way messages reach the core.
+// A sync session of a space with another device, by its node's id, as it
+// starts, ends, or ends failing.
+pub(crate) struct SyncSession {
+  pub space: String,
+  pub remote: String,
+  pub session: u64,
+  pub stage: Stage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+  Started,
+  Ended,
+  Failed,
+}
+
+// What a followed space hands the core, one at a time, in p2panda's order.
+pub(crate) enum FromSpace {
+  Arrived(Box<Arrival>),
+  Synced(SyncSession),
+}
+
+// The p2panda spaces followed, by channel id, and the way what arrives on them reaches the core.
 pub(crate) struct Spaces {
   followed: RefCell<HashMap<String, Rc<Followed>>>,
   // The spaces being joined now.
   joining: RefCell<HashSet<String>>,
-  arrivals: UnboundedSender<Arrival>,
-  arriving: RefCell<Option<UnboundedReceiver<Arrival>>>,
+  arrivals: UnboundedSender<FromSpace>,
+  arriving: RefCell<Option<UnboundedReceiver<FromSpace>>>,
 }
 
 impl Default for Spaces {
@@ -106,9 +133,12 @@ impl Carbon {
     let Some(mut arriving) = self.nodes.spaces.arriving.borrow_mut().take() else { return };
     let carbon = Rc::downgrade(self);
     let _ = self.spawn(Box::pin(async move {
-      while let Some(arrival) = arriving.recv().await {
+      while let Some(from) = arriving.recv().await {
         let Some(carbon) = carbon.upgrade() else { return };
-        carbon.arrived(arrival);
+        match from {
+          FromSpace::Arrived(arrival) => carbon.arrived(*arrival),
+          FromSpace::Synced(session) => carbon.synced(session),
+        }
       }
     }));
   }
@@ -184,11 +214,12 @@ impl Carbon {
   // on the nodes' runtime, which acknowledges each message when the core says.
   fn follow(self: &Rc<Self>, space: &str, identity: &str, device: &str, joined: Space<LogRow>, subscription: p2panda::spaces::SpaceSubscription<LogRow>) {
     let (acks, acking) = unbounded_channel();
-    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default() });
+    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default() });
     self.nodes.spaces.followed.borrow_mut().insert(space.to_string(), followed);
     super::runtime().spawn(forward(space.to_string(), subscription, self.nodes.spaces.arrivals.clone(), acking));
     self.publish(space);
     self.converge_members(space);
+    self.revoke_as_listed(space);
   }
 
   // Stop following a space's p2panda space, as when the `[@carbon]` op that
@@ -217,22 +248,31 @@ impl Carbon {
 }
 
 // Forward what arrives on a p2panda space to the core, keeping each message
-// until the core says to acknowledge it.
-async fn forward(space: String, mut subscription: p2panda::spaces::SpaceSubscription<LogRow>, arrivals: UnboundedSender<Arrival>, mut acking: UnboundedReceiver<Hash>) {
+// until the core says to acknowledge it. p2panda hands on every operation a
+// sync session received before the session's end.
+async fn forward(space: String, mut subscription: p2panda::spaces::SpaceSubscription<LogRow>, arrivals: UnboundedSender<FromSpace>, mut acking: UnboundedReceiver<Hash>) {
   let mut unacknowledged: HashMap<Hash, ProcessedOperation<LogRow>> = HashMap::new();
   loop {
     tokio::select! {
-      event = subscription.next() => match event {
-        Some(StreamEvent::Processed { operation, source }) => {
-          let seq = u64::from(operation.processed().operation.header.seq_num);
-          let arrival = Arrival { space: space.clone(), operation: operation.id(), author: operation.author().to_hex(), seq, row: operation.message().clone(), own: matches!(source, Source::Egress), signed: evidence(&operation) };
-          unacknowledged.insert(operation.id(), operation);
-          if arrivals.send(arrival).is_err() {
-            return;
+      event = subscription.next() => {
+        let from = match event {
+          Some(StreamEvent::Processed { operation, source }) => {
+            let seq = u64::from(operation.processed().operation.header.seq_num);
+            let arrival = Arrival { space: space.clone(), operation: operation.id(), author: operation.author().to_hex(), seq, row: operation.message().clone(), own: matches!(source, Source::Egress), signed: evidence(&operation) };
+            unacknowledged.insert(operation.id(), operation);
+            FromSpace::Arrived(Box::new(arrival))
           }
+          Some(StreamEvent::SyncStarted { remote_node_id, session_id, .. }) => FromSpace::Synced(SyncSession { space: space.clone(), remote: remote_node_id.to_hex(), session: session_id, stage: Stage::Started }),
+          Some(StreamEvent::SyncEnded { remote_node_id, session_id, error, .. }) => {
+            let stage = if error.is_some() { Stage::Failed } else { Stage::Ended };
+            FromSpace::Synced(SyncSession { space: space.clone(), remote: remote_node_id.to_hex(), session: session_id, stage })
+          }
+          Some(_) => continue,
+          None => return,
+        };
+        if arrivals.send(from).is_err() {
+          return;
         }
-        Some(_) => {}
-        None => return,
       },
       acked = acking.recv() => match acked {
         Some(id) => {

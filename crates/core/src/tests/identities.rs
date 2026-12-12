@@ -19,7 +19,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
     "call POST [channel]/seal",
   ];
   assert_eq!(effects, expected, "its own op records every effect it made: its own channel created, then [@carbon] called on each new channel");
-  let own_carbon = carbon.carbon_store(&carbon.channel(&identity.channel).unwrap()).unwrap();
+  let own_carbon = carbon.local_store(&carbon.channel(&identity.channel).unwrap(), "carbon").unwrap();
   assert_eq!(logged(&own_carbon), vec!["POST [@carbon]/services", "POST [@carbon]/services", "POST [@carbon]/channel"], "[@carbon] set up the own channel's [list], its [identity] and the personal channel there");
 
   let own = space_now(&carbon, &identity.channel).unwrap();

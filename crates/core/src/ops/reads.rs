@@ -86,7 +86,8 @@ pub fn forget(log: &dyn Db, readers: &[Reading]) -> Result<()> {
 pub(crate) mod tests {
   use super::*;
   use crate::ops::{pointers, results};
-  use crate::ops::results::Outcome;
+  use crate::ops::oplog::Outcome;
+  use crate::ops::results::OpResult;
   use crate::store::Store;
   use crate::store::changeset::{Change, change_to};
 
@@ -115,7 +116,7 @@ pub(crate) mod tests {
     store.begin_write().unwrap();
     store.run_batch(sql).unwrap();
     let changeset = store.changeset().unwrap();
-    results::record(store, &at.hash, &Outcome::Applied { output: json!(null), calls: json!([]) }, &[], &changeset).unwrap();
+    results::record(store, &at.hash, &OpResult { outcome: Outcome::Applied, output: json!(null), calls: json!([]) }, &[], &changeset).unwrap();
     store.end_write(true).unwrap();
   }
 

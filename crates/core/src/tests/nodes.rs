@@ -101,13 +101,15 @@ fn a_message_that_fails_the_check_is_kept_as_evidence_and_one_not_yet_admissible
   let personal = identity.personal.clone();
   until(|| carbon.followed(&personal).is_some());
   let (stranger, now) = (crate::keys::generate().unwrap().public, crate::ops::clock::wall());
-  let log = carbon.channel(&personal).unwrap();
-  let failed = || crate::ops::errors::all(log.log()).unwrap().into_iter().map(|evidence| evidence.failed).collect::<std::collections::BTreeSet<_>>();
+  let listed = || on(&carbon, &personal, &identity, "GET [@error]/all", Value::Null).unwrap().as_array().unwrap().clone();
+  let failed = || listed().iter().map(|entry| entry["error"]["details"]["failed"].as_str().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>();
   let held = || carbon.followed(&personal).unwrap().held.borrow().len();
 
   carbon.arrived(message(&personal, &identity, &identity.device, &stranger, now, 1));
   carbon.arrived(forged(message(&personal, &identity, &identity.device, &identity.device, now, 2)));
   assert_eq!(failed(), ["device is not the p2panda author", "hash"].map(String::from).into());
+  let kept: Vec<Value> = listed().iter().map(|entry| json!([entry["kind"], entry["by"], entry["error"]["code"]])).collect();
+  assert_eq!(kept, vec![json!(["message", "core", "PROTOCOL_ERROR"]); 2], "each kept as the core's, under a code only it gives");
 
   carbon.arrived(message(&personal, &identity, &identity.device, &identity.device, now + 10 * 60 * 1000, 3));
   carbon.arrived(message(&personal, &identity, &stranger, &stranger, now, 4));

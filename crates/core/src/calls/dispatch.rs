@@ -5,10 +5,12 @@
 //! initializes, once it is ready (`crate::channels::lifecycle`). Anything else
 //! is an op: stamped as it arrives, written to its channel's log, pointed to
 //! by the store's OpWriter, and applied in one transaction, which commits its
-//! result with its writes. A refused op rolls back and keeps only its result.
-//! Either way the call is routed by service name to the service's entry
-//! point, which settles it. What became of each op is also its outcome in the
-//! channel's log, recorded with its effects before its transaction commits.
+//! result with its writes. An op that does not apply rolls back and keeps only
+//! its result. Either way the call is routed by service name to the service's
+//! entry point, which settles it. What became of each op is also its outcome
+//! in the channel's log, applied, an error or denied, recorded with its
+//! effects before its store keeps its result, and why one did not apply goes
+//! to the channel's `[@error]` (`crate::services::error`) at the same point.
 //!
 //! A call does as much work as its service's quota allows, counted the same
 //! on every device (`services::quota`); no clock decides what becomes of an
@@ -18,7 +20,7 @@
 //! waits and every call it makes inside it; when it passes, the core answers
 //! the caller with a timeout, rolling the op back like any other failure or
 //! refusing one still waiting in the log, and drops whatever its handler
-//! answers later. The op, refused on its first run, is never published.
+//! answers later. The op, an error on its first run, is never published.
 //!
 //! Which op applies next is read from the store's pointers: the first of the
 //! pending ops, the pointers minus results, in the shared order. They apply
@@ -27,11 +29,11 @@
 //! would not match applying it at its place the store rewinds (`rewind`). An
 //! op's first run makes its effects and records them on its row; every later
 //! run, here after a rewind or on another device, replays them
-//! (`ops::effects`). A refused op's first run deletes what its effects
-//! created.
+//! (`ops::effects`). The first run of an op that did not apply deletes what
+//! its effects created.
 //!
 //! An op made by another op's `callsync` write is bound to it, its cause: it
-//! is refused once its cause has failed, and when what became of an op
+//! fails once its cause has failed, and when what became of an op
 //! changes, the ops its calls made are taken up again, undone where they
 //! applied (`reconsider`), so a cause's calls follow it on every replica.
 //!
@@ -60,14 +62,15 @@ use crate::calls::deadline::Deadline;
 use crate::error::{Result, ServiceError, conflict, not_found, stopped};
 use crate::ops::effects::{EffectLog, Made};
 use crate::ops::op::actor;
-use crate::ops::oplog::LogRow;
-use crate::ops::results::Outcome;
+use crate::ops::oplog::{LogRow, Outcome};
+use crate::ops::results::OpResult;
 use crate::sql::authorizer::Read;
-use crate::ops::cutoffs;
+use crate::ops::access;
 use crate::ops::rewind::{self, Recorded, Sets};
 use crate::calls::service_call::{CallRecord, Conn, Run, ServiceCall, Settle};
 use crate::services::quota::Account;
 use crate::services::{self, SERVICE_MISSING, Service};
+use crate::services::error::{By, Noted};
 use crate::channels::service::{CaughtUp, RunState, ServiceStore};
 use crate::store::{Store, tables_read};
 use crate::store::changeset::tables;
@@ -172,8 +175,8 @@ impl Carbon {
   pub(crate) fn log(self: &Rc<Self>, space: &Rc<ServiceStore>, row: LogRow) {
     match point(space, &row) {
       Ok(()) => {
-        if row.effects.as_deref().is_some_and(cutoffs::carried) {
-          self.cutoffs_changed(&space.channel);
+        if row.effects.as_deref().is_some_and(access::carried) {
+          self.access_changed(&space.channel);
         }
         self.drain(space)
       }
@@ -237,12 +240,12 @@ impl Carbon {
   }
 
   // Apply one op, with the version of its service it was made for: a first
-  // run, or a replay of the effects its row carries. An op its caller gave
-  // up on is refused with what the caller got, one whose cause failed with
-  // that, and one a cutoff cuts off with why (`crate::ops::cutoffs`).
+  // run, or a replay of the effects its row carries. The core fails an op its
+  // caller gave up on with what the caller got, and one whose cause failed
+  // with that, and denies one its channel's access denies (`crate::ops::access`).
   fn apply(self: &Rc<Self>, space: &Rc<ServiceStore>, row: LogRow) {
     if let Some(expired) = space.expired(&row.op.hash) {
-      return self.refuse(space, &row.op, expired);
+      return self.refuse(space, &row.op, Failure::error(expired));
     }
     match refused_before_run(space, &row) {
       Ok(Some(refused)) => return self.refuse(space, &row.op, refused),
@@ -251,7 +254,7 @@ impl Carbon {
     }
     let call = match Call::from_key(&row.op.key) {
       Ok(call) => call,
-      Err(error) => return self.refuse(space, &row.op, error),
+      Err(error) => return self.refuse(space, &row.op, Failure::error(error)),
     };
     match self.same_version(space, &call, &row.op) {
       Ok(()) => {
@@ -260,7 +263,7 @@ impl Carbon {
           self.start(service_call, deadline);
         }
       }
-      Err(error) => self.refuse(space, &row.op, error),
+      Err(error) => self.refuse(space, &row.op, Failure::error(error)),
     }
   }
 
@@ -283,9 +286,9 @@ impl Carbon {
     let live = Rc::new(Cell::new(true));
     let effects = Rc::new(RefCell::new(EffectLog::of(recorded)));
     let (carbon, here, ended, applied, kept) = (Rc::clone(self), Rc::clone(space), Rc::clone(&live), op.clone(), Rc::clone(&effects));
-    let settle: Settle = Box::new(move |result, calls| {
+    let settle: Settle = Box::new(move |result, calls, by| {
       ended.set(false);
-      carbon.finish(&here, &applied, &later, result, calls, kept.take());
+      carbon.finish(&here, &applied, &later, (result, by), calls, kept.take());
       carbon.drain(&here);
     });
     let reading = Reading { place: place_of(&op), store: space.id.clone() };
@@ -294,12 +297,12 @@ impl Carbon {
     Some(ServiceCall::new(space, actor(&op), call, op.input.clone(), Conn::Writer(op), run, settle))
   }
 
-  // An op settled, with what its run's effects did. A late op whose run would
-  // not match applying it at its place rolls back and rewinds the store; any
-  // other ends its transaction with its result and answers whoever waits on
-  // it, once the watches its commit owes a run have run, and those its `call`
-  // effects' commits owe.
-  fn finish(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, later: &[Recorded], result: Result<Value>, calls: Vec<CallRecord>, effects: EffectLog) {
+  // An op settled, with what its run's effects did, and who settled it. A
+  // late op whose run would not match applying it at its place rolls back and
+  // rewinds the store; any other ends its transaction with its result and
+  // answers whoever waits on it, once the watches its commit owes a run have
+  // run, those of `[@error]`, and those its `call` effects' commits owe.
+  fn finish(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, later: &[Recorded], (result, by): (Result<Value>, By), calls: Vec<CallRecord>, effects: EffectLog) {
     let ran = Ran::of(space.store(), result.is_ok());
     let ran = match ran {
       Ok(ran) => ran,
@@ -308,25 +311,36 @@ impl Carbon {
     if !rewind::fits_in_place(&ran.sets, later) {
       return self.rewind(space, op, effects.made().map(<[Made]>::to_vec), later);
     }
-    let before = match oplog::outcome(space.channel.log(), &op.hash) {
-      Ok(before) => before,
-      Err(failure) => return self.stop(space, failure),
-    };
-    match end(space, op, &ran, result, calls, effects.made()).and_then(|settled| self.unmake_refused(&settled, effects.made()).map(|_| settled)) {
-      Ok(settled) => {
+    let ended = self.end(space, op, &ran, result.map_err(|error| Failure { outcome: Outcome::Error, by, error }), calls, effects.made());
+    match ended.and_then(|(settled, kept)| self.unmake_refused(&settled, effects.made()).map(|_| (settled, kept))) {
+      Ok((settled, kept)) => {
         self.set_run_state(space, RunState::Idle);
-        self.outcome_changed(space, &op.hash, before, settled.is_ok());
+        let noted = self.noted(kept.noted);
+        self.outcome_changed(space, &op.hash, kept.before, if settled.is_ok() { Outcome::Applied } else { Outcome::Error });
         if let Err(failure) = self.reread(space, &[(place_of(op), ran.sets.write_set.iter().cloned().collect())]) {
           return self.stop(space, failure);
         }
-        let settled = settled.map(|settled| Settled { watches: [self.committed(&space.id, &settled.tables).as_slice(), effects.owed()].concat(), ..settled });
+        let settled = settled.map(|settled| Settled { watches: [self.committed(&space.id, &settled.tables).as_slice(), &noted, effects.owed()].concat(), ..settled });
         space.answer(&op.hash, settled);
       }
       Err(failure) => self.stop(space, failure),
     }
   }
 
-  // A refused op's first run leaves nothing behind: what it created is deleted.
+  // Keep what became of an op where it outlives its store's transaction,
+  // before the store keeps its result: its effects and outcome in the
+  // channel's log, and in `[@error]` why it did not apply, or that it now
+  // did. A crash before its result is kept leaves the op pending, to run
+  // again replaying its effects.
+  fn keep_outcome(self: &Rc<Self>, space: &ServiceStore, hash: &str, made: Option<&[Made]>, failure: Option<&Failure>) -> Result<Kept> {
+    let log = space.channel.log();
+    made.iter().try_for_each(|made| oplog::record_effects(log, hash, made))?;
+    let before = oplog::record_outcome(log, hash, failure.map_or(Outcome::Applied, |failure| failure.outcome))?;
+    let noted = self.note_outcome(&space.channel, hash, failure.map(|failure| (failure.by, &failure.error)))?;
+    Ok(Kept { before, noted })
+  }
+
+  // The first run of an op that did not apply leaves nothing behind: what it created is deleted.
   fn unmake_refused(self: &Rc<Self>, settled: &Result<Settled>, made: Option<&[Made]>) -> Result<()> {
     match (settled, made) {
       (Err(_), Some(made)) => self.unmake(made),
@@ -334,16 +348,16 @@ impl Carbon {
     }
   }
 
-  // What became of an op changed: a cutoff or a welcome it carries counts or
-  // stops counting (`crate::calls::cutoffs`), and the ops its calls made
+  // What became of an op changed: a revocation or a welcome it carries counts
+  // or stops counting (`crate::calls::access`), and the ops its calls made
   // follow it, each taken up again in its store (`reconsider`). Calls apply
   // while their cause is still running, as though it applied, so an op
   // settling applied for the first time changes nothing for them.
-  fn outcome_changed(self: &Rc<Self>, space: &ServiceStore, hash: &str, before: Option<bool>, applied: bool) {
-    if before != Some(applied) {
-      self.when_cutoff_settled(space, hash);
+  fn outcome_changed(self: &Rc<Self>, space: &ServiceStore, hash: &str, before: Option<Outcome>, now: Outcome) {
+    if before != Some(now) {
+      self.when_access_settled(space, hash);
     }
-    if before.unwrap_or(true) == applied {
+    if before.is_none_or(Outcome::applied) == now.applied() {
       return;
     }
     let calls = match oplog::calls(space.channel.log(), hash) {
@@ -399,7 +413,7 @@ impl Carbon {
   // space's tables, and forget their results, in one transaction: they are
   // pending again, so the late op applies next at its place, and they re-run
   // after it. Their outcomes are forgotten too, since they will see what the
-  // late op changed, and so the channel's cutoffs are read again: a removal
+  // late op changed, and so the channel's access is read again: a removal
   // that is undecided counts. Effects its first run made are kept on its row,
   // so its run at its place replays them rather than making them again.
   fn rewind(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, made: Option<Vec<Made>>, later: &[Recorded]) {
@@ -414,7 +428,7 @@ impl Carbon {
       Err(failure) => return self.stop(space, failure),
     };
     let log = space.channel.log();
-    let undo = made.iter().try_for_each(|made| oplog::record_effects(log, &op.hash, made)).and_then(|_| oplog::forget_outcomes(log, &hashes)).map(|_| space.channel.cutoffs_changed()).and_then(|_| {
+    let undo = made.iter().try_for_each(|made| oplog::record_effects(log, &op.hash, made)).and_then(|_| oplog::forget_outcomes(log, &hashes)).map(|_| space.channel.access_changed()).and_then(|_| {
       space.store().write(|store| {
         undone.iter().try_for_each(|op| store.undo(&op.changeset))?;
         results::forget(store, &hashes)
@@ -432,14 +446,16 @@ impl Carbon {
   }
 
   // Refuse an op before it applies, keeping its result and its outcome.
-  fn refuse(self: &Rc<Self>, space: &ServiceStore, op: &Op, error: ServiceError) {
-    let recorded = oplog::record_outcome(space.channel.log(), &op.hash, false).and_then(|before| results::record(space.store(), &op.hash, &Outcome::Refused { error: error.clone(), calls: json!([]) }, &[], &[]).map(|_| before));
-    match recorded {
-      Ok(before) => {
-        self.outcome_changed(space, &op.hash, before, false);
-        space.answer(&op.hash, Err(error))
+  fn refuse(self: &Rc<Self>, space: &ServiceStore, op: &Op, failure: Failure) {
+    let unapplied = OpResult { outcome: failure.outcome, output: Value::Null, calls: json!([]) };
+    let kept = self.keep_outcome(space, &op.hash, None, Some(&failure)).and_then(|kept| results::record(space.store(), &op.hash, &unapplied, &[], &[]).map(|_| kept));
+    match kept {
+      Ok(kept) => {
+        self.noted(kept.noted);
+        self.outcome_changed(space, &op.hash, kept.before, failure.outcome);
+        space.answer(&op.hash, Err(failure.error))
       }
-      Err(failure) => self.stop(space, failure),
+      Err(stopping) => self.stop(space, stopping),
     }
   }
 
@@ -510,7 +526,7 @@ impl Carbon {
     let live = Rc::new(Cell::new(true));
     let effects = Rc::new(RefCell::new(EffectLog::of(None)));
     let (carbon, here, snapshot, ended) = (Rc::clone(self), Rc::clone(space), Rc::clone(&reader), Rc::clone(&live));
-    let settle: Settle = Box::new(move |result, _calls| {
+    let settle: Settle = Box::new(move |result, _calls, _| {
       ended.set(false);
       let tables = snapshot.end().map(|reads| tables_read(&reads));
       carbon.answer_read(&here, reply, result.and_then(|value| Ok(Settled { value, tables: tables?, watches: vec![] })));
@@ -668,23 +684,43 @@ fn next_row(space: &ServiceStore) -> Result<Option<LogRow>> {
   oplog::row(space.channel.log(), &hash)?.map(Some).ok_or_else(|| crate::error::internal(format!("{} points to op {hash}, which its channel's log lacks", space.called())))
 }
 
-// Why an op is refused before it runs, if it is: its cause failed here, or a cutoff of its channel cuts it off.
-fn refused_before_run(space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
+// Why the core refuses an op before it runs, if it does: its cause failed here, or its channel's access denies it.
+fn refused_before_run(space: &ServiceStore, row: &LogRow) -> Result<Option<Failure>> {
   match cause_failed_for(space, row)? {
-    Some(failed) => Ok(Some(failed)),
-    None => cut_off_for(space, row),
+    Some(failed) => Ok(Some(Failure::error(failed))),
+    None => Ok(space.channel.access()?.denies(row).map(Failure::denied)),
   }
 }
 
-// Why an op is refused before it runs because a cutoff of its channel cuts it off, if one does.
-fn cut_off_for(space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
-  Ok(space.channel.cutoffs()?.refuses(row))
-}
-
-// Why an op is refused before it runs because its cause failed here, if it did.
+// Why an op fails before it runs because its cause did not apply here, if it did not.
 fn cause_failed_for(space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
   let Some(cause) = &row.cause else { return Ok(None) };
-  Ok((oplog::outcome(space.channel.log(), cause)? == Some(false)).then(|| cause_failed(cause)))
+  Ok(oplog::outcome(space.channel.log(), cause)?.is_some_and(|outcome| !outcome.applied()).then(|| cause_failed(cause)))
+}
+
+// Why an op did not apply: an error or a denial, who made it, and the error.
+pub(crate) struct Failure {
+  outcome: Outcome,
+  by: By,
+  error: ServiceError,
+}
+
+impl Failure {
+  // An error the core made, refusing an op before or instead of its handler.
+  fn error(error: ServiceError) -> Failure {
+    Failure { outcome: Outcome::Error, by: By::Core, error }
+  }
+
+  fn denied(error: ServiceError) -> Failure {
+    Failure { outcome: Outcome::Denied, by: By::Core, error }
+  }
+}
+
+// What keeping an op's outcome found and wrote: what became of it before,
+// and the write to `[@error]` whose watches wait for the op to settle.
+struct Kept {
+  before: Option<Outcome>,
+  noted: Option<Noted>,
 }
 
 // What an op's run did, read from its open transaction: its read set, and
@@ -704,40 +740,42 @@ impl Ran {
   }
 }
 
-// End an op's transaction: commit it with its result when it succeeded, or
-// roll it back and keep only its result, saying why. Either result keeps the
-// op's read set and changeset, and on its first run the effects it made.
-// Fails, leaving the op pending, when the store met a system failure or the
-// result could not be written: then the space stops.
-fn end(space: &ServiceStore, op: &Op, ran: &Ran, result: Result<Value>, calls: Vec<CallRecord>, made: Option<&[Made]>) -> Result<Result<Settled>> {
-  let store = space.store();
-  // Rolling back while stopping: the store stops with the first failure,
-  // whatever the rollback meets.
-  if let Some(failure) = store.failure() {
-    let _ = store.end_write(false);
-    return Err(failure);
-  }
-  // Its effects and outcome go into the channel's log before its transaction
-  // ends: a crash in between leaves the op pending, to run again replaying them.
-  let logged = made.iter().try_for_each(|made| oplog::record_effects(space.channel.log(), &op.hash, made)).and_then(|_| oplog::record_outcome(space.channel.log(), &op.hash, result.is_ok()));
-  if let Err(failure) = logged {
-    let _ = store.end_write(false);
-    return Err(failure);
-  }
-  match result {
-    Ok(value) => {
-      let applied = Outcome::Applied { output: value.clone(), calls: json!(calls) };
-      if let Err(failure) = results::record(store, &op.hash, &applied, &ran.read_set, &ran.changeset) {
-        let _ = store.end_write(false);
-        return Err(failure);
-      }
-      store.end_write(true)?;
-      Ok(Ok(Settled { value, tables: ran.sets.written().into_iter().collect(), watches: vec![] }))
+impl Carbon {
+  // End an op's transaction: commit it with its result when it applied, or
+  // roll it back and keep only its result, why going to `[@error]`. Either
+  // result keeps the op's read set and changeset, and on its first run the
+  // effects it made, kept before the result (`keep_outcome`). Fails, leaving
+  // the op pending, when the store met a system failure or the result could
+  // not be written: then the space stops.
+  fn end(self: &Rc<Self>, space: &ServiceStore, op: &Op, ran: &Ran, result: std::result::Result<Value, Failure>, calls: Vec<CallRecord>, made: Option<&[Made]>) -> Result<(Result<Settled>, Kept)> {
+    let store = space.store();
+    // Rolling back while stopping: the store stops with the first failure,
+    // whatever the rollback meets.
+    if let Some(failure) = store.failure() {
+      let _ = store.end_write(false);
+      return Err(failure);
     }
-    Err(error) => {
-      store.end_write(false)?;
-      results::record(store, &op.hash, &Outcome::Refused { error: error.clone(), calls: json!(calls) }, &ran.read_set, &[])?;
-      Ok(Err(error))
+    match result {
+      Ok(value) => {
+        let applied = OpResult { outcome: Outcome::Applied, output: value.clone(), calls: json!(calls) };
+        let kept = self.keep_outcome(space, &op.hash, made, None).and_then(|kept| results::record(store, &op.hash, &applied, &ran.read_set, &ran.changeset).map(|_| kept));
+        let kept = match kept {
+          Ok(kept) => kept,
+          Err(failure) => {
+            let _ = store.end_write(false);
+            return Err(failure);
+          }
+        };
+        store.end_write(true)?;
+        Ok((Ok(Settled { value, tables: ran.sets.written().into_iter().collect(), watches: vec![] }), kept))
+      }
+      // Rolled back first, so the op's own store is free should `[@error]` be it.
+      Err(failure) => {
+        store.end_write(false)?;
+        let kept = self.keep_outcome(space, &op.hash, made, Some(&failure))?;
+        results::record(store, &op.hash, &OpResult { outcome: failure.outcome, output: Value::Null, calls: json!(calls) }, &ran.read_set, &[])?;
+        Ok((Err(failure.error), kept))
+      }
     }
   }
 }

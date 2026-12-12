@@ -505,6 +505,8 @@ dependencies = [
  "p2panda-core",
  "p2panda-encryption",
  "p2panda-spaces",
+ "p2panda-store",
+ "p2panda-stream",
  "rand 0.10.4",
  "rusqlite",
  "self_cell",
@@ -3703,6 +3705,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -55,6 +55,24 @@ A builtin service that manages cryptographic identities and system calls. On the
 
 A code is a JSON token for the app to carry out of band, as a QR code or a copied text; CarbonDB carries none itself. Every code expires two days after it was made, and the device that made it must be online, and reachable where the code says, when the other side uses it.
 
+## [@error]
+
+A builtin local service in every channel holding every error on this device in that channel, in a store of its own. An app handles errors two ways: inline, from each call's own answer, or by watching `[@error]`, every error in the channel wherever it came from, as it would listen for uncaught exceptions.
+
+Two kinds of entry land here, each written by the core as it happens:
+
+- **An op that did not apply here** (`kind: "op"`): an error, its service or the core giving why, or denied, the channel having taken its device's access away before it (`403 DENIED`). Such an op may have applied on its author's device and failed once other devices' ops landed ahead of it in the shared order, or failed on its first run. Every replica running the same version decides the same ops alike, the author's device included once its rewind re-runs them, so each finds them here. An op a later run applies stays listed, `reverted` the time this device applied it, until it fails again; an entry still standing has `reverted: null`.
+- **A message that failed the check** every received op passes (`kind: "message"`, `400 PROTOCOL_ERROR`), which never became an op ([sync.md](sync.md#receiving)): kept as evidence, keyed by its p2panda operation hash, with its p2panda author, when it arrived, the signed operation, and which check it failed (`details.failed`).
+
+Each entry says who made it, `by`: `"core"`, which refused an op before or instead of its handler (a denial, a cause that failed, a deadline that passed, a service version this device lacks) or failed a message, or the service whose handler failed the op, named as the channel names it (`"[notes]"`, `"[@carbon]"`). A service cannot fail with a code only the core gives, `DENIED` or `PROTOCOL_ERROR`: its call fails with a `500 INTERNAL_ERROR` saying so, and that is what this lists. Entries are this device's own record and never leave it. A watch on `[@error]` runs again whenever an entry is written, as on any service. The app decides what to do with each entry, since that depends on its domain and schema: tell its user, drop it, or re-issue an op's input as a new op. It answers GETs only; a write to it is refused, as any unknown call is.
+
+| Call | Input | Output |
+|---|---|---|
+| `GET [@error]/all` | | `[{kind: "op", hash, key, input, author, device, version, time, service, cause, by, error: {status, code, message, details}, reverted} \| {kind: "message", hash, author, arrived, signed, by, error}]`: every entry, the ops in the shared order with their log rows, then the messages as they arrived |
+| `GET [@error]/service/:name` | | The ops' entries for the service the channel names `[name]` (`@carbon` for `[@carbon]`) |
+
+Not built: `GET [@error]/search`, naming the op whose arrival caused a refusal, and clearing a refusal once dealt with ([rejected after merge](../stories/backlog/rejected-after-merge.md)).
+
 ## [list]
 
 A builtin service that publishes facts about its channel to anyone who knows where to look. Its ops record each fact in the channel, which stays private to its members, and publish it once, signed by the device whose op wrote it, to the list's stream: a p2panda stream, not encrypted, on a topic its id names. Its origin names its first author, and its id is the hash of that origin, so knowing a list reveals nothing of its channel. Every later author is listed by one already listed, so a reader traces each back to the origin and ignores whatever else anyone publishes on the topic.
@@ -82,7 +100,7 @@ A replicated service shared between all the devices that belong to an identity: 
 | `POST [identity]/welcome` | `code`, `name`, `tags` | `{pubkey, name, tags}`: welcomes the device a request code shows, noted with its name and tags and listed in the identity's list, and answers it with the identity. An accepted invitation becomes a welcome on the device that made it, with its `invitation` in place of the name and tags |
 | `PUT [identity]/devices/:pubkey` | `name`, `tags` | `{pubkey, name, tags}` |
 | `GET [identity]/devices` | | `[{pubkey, name, tags}]` |
-| `DELETE [identity]/devices/:pubkey` | | `{pubkey, revoked: true}`: revokes a device lost or stolen: forgets its name and tags, revokes it in the identity's list, and cuts it off in every channel the identity holds on this device, by `POST [channel]/revoke` in each ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)). Single-node, `501 SINGLE_NODE` |
+| `DELETE [identity]/devices/:pubkey` | | `{pubkey, revoked: true}`: revokes a device lost or stolen: forgets its name and tags, and revokes it in the identity's list, once each channel the identity holds on this device has recorded `POST [channel]/revoke`; the identity's other devices record it in the channels they hold ([architecture.md](architecture.md#revocations-follow-the-list)). Single-node, `501 SINGLE_NODE` |
 
 ## [channel]
 
@@ -102,9 +120,9 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 | `DELETE [channel]/requests/:request` | | `{}`: stops asking, whether by a request or an acceptance |
 | `POST [channel]/welcome` | `code`, `access` (default `write`) | `{identity, access}`: welcomes the identity a request code shows as a member, and answers it with this channel. An accepted invitation becomes a welcome on the device that made it, with its `invitation` in place of the access |
 | `GET [channel]/members` | | `[{identity, access}]` |
-| `DELETE [channel]/members/:identity` | | `{identity, kind: "removed", devices}`: removes a member from the channel and every service in it, and from its manage list: what its devices wrote up to what this device holds of each stays, and what they write past it is refused, until the identity is welcomed again ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)) |
-| `POST [channel]/leave` | | `{identity, kind: "removed", devices}`: you leave the channel, as removed by yourself; once it is published, your devices stop following the channel, delete their copies, and drop the refs your channels hold to it. Needs no `manage` |
-| `POST [channel]/revoke` | `device` | `{identity, kind: "revoked", devices}`: cuts off one of your own devices in this channel, past what this device holds of it, for good; `DELETE [identity]/devices/:pubkey` makes it in each channel. Needs no `manage` |
+| `DELETE [channel]/members/:identity` | | `{identity, kind: "member", devices}`: removes a member from the channel and every service in it, and from its manage list: what its devices wrote up to what this device holds of each stays, and what they write past it is refused, until the identity is welcomed again ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)) |
+| `POST [channel]/leave` | | `{identity, kind: "member", devices}`: you leave the channel, as removed by yourself; once it is published, your devices stop following the channel, delete their copies, and drop the refs your channels hold to it. Needs no `manage` |
+| `POST [channel]/revoke` | `device` | `{identity, kind: "device", devices}`: revokes one of your own devices in this channel, past what this device holds of it, for good. The channel takes one revocation of a device: a second fails with `409 CONFLICT`. Your devices make it as your list revokes the device ([architecture.md](architecture.md#revocations-follow-the-list)). Needs no `manage` |
 | `POST [channel]/manage` | `add` | Not built: `503 UNREACHABLE`. To add to the channel's manage list |
 | `GET [channel]/manage` | | The channel's manage list |
 | `POST [channel]/ref` | `channel`, `kind`, `name`, `slug`, `cascade` | `{channel, kind, name, slug, cascade}`: a pointer to another channel from this one. It grants nothing; a second ref to the same channel replaces the first |

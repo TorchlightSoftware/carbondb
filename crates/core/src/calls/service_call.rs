@@ -39,7 +39,8 @@ use serde_json::json;
 use crate::carbon::{Cancel, Carbon};
 use crate::calls::deadline::Deadline;
 use crate::calls::watch::WatchId;
-use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, internal, timed_out};
+use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, from_service, internal, timed_out};
+use crate::services::error::By;
 use crate::ops::effects::{EffectLog, Turn};
 use crate::ops::reads::{self, Reading};
 use crate::services::quota::Account;
@@ -49,8 +50,9 @@ use crate::store::Reader;
 use crate::store::as_of::AsOf;
 use crate::{Actor, Call, Routing, Db, HandlerContext, Op, Reply};
 
-// How a service call ends: what it settled with, and the calls it made.
-pub(crate) type Settle = Box<dyn FnOnce(Result<Value>, Vec<CallRecord>)>;
+// How a service call ends: what it settled with, the calls it made, and who
+// settled it, its handler or the core when its deadline passed first.
+pub(crate) type Settle = Box<dyn FnOnce(Result<Value>, Vec<CallRecord>, By)>;
 
 // The connection a service call queries: the space's writer inside the op it
 // writes within, a GET's own reader, or, for a read through `callsync` made
@@ -211,7 +213,7 @@ impl ServiceCall {
     self.deadline.take();
     let Some(settle) = self.settle.borrow_mut().take() else { return };
     self.expired.set(true);
-    settle(Err(timed_out(&self.call.key(), timeout)), self.calls.take());
+    settle(Err(timed_out(&self.call.key(), timeout)), self.calls.take(), By::Core);
     if let Some(abandon) = self.abandon.take() {
       abandon();
     }
@@ -282,7 +284,7 @@ impl ServiceCall {
     self.pending.set(self.pending.get() + 1);
     let caller = Rc::clone(self);
     let (record_call, record_input) = (call.clone(), input.clone());
-    let settle: Settle = Box::new(move |result, calls| {
+    let settle: Settle = Box::new(move |result, calls, _| {
       let result = if guarded { caller.close(result) } else { result };
       caller.answered(&record_call, record_input, result, calls, reply)
     });
@@ -331,7 +333,7 @@ impl ServiceCall {
       Err(error) => return self.answered(&call, input, Err(error), vec![], reply),
     };
     let (caller, read, here, record_call, record_input) = (Rc::clone(self), conn.clone(), Rc::clone(target), call.clone(), input.clone());
-    let settle: Settle = Box::new(move |result, calls| {
+    let settle: Settle = Box::new(move |result, calls, _| {
       let kept = keep_reads(&here, &read);
       caller.answered(&record_call, record_input, kept.and(result), calls, reply)
     });
@@ -464,7 +466,8 @@ impl HandlerContext for ServiceCall {
   }
 
   // A handler that finishes before the calls it made fails, since their writes
-  // would land outside its op. Settling an expired call drops the answer.
+  // would land outside its op, and one failing with a code only the core
+  // gives fails as an internal error. Settling an expired call drops the answer.
   fn settle(&self, result: Result<Value>) -> Result<()> {
     let taken = self.settle.borrow_mut().take();
     let Some(settle) = taken else {
@@ -478,9 +481,9 @@ impl HandlerContext for ServiceCall {
     }
     let result = match result {
       Ok(_) if self.pending.get() > 0 => Err(internal(format!("{} finished before the calls it made", self.call.key()))),
-      result => result,
+      result => result.map_err(from_service),
     };
-    settle(result, self.calls.take());
+    settle(result, self.calls.take(), By::Service);
     Ok(())
   }
 }

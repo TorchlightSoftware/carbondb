@@ -40,5 +40,10 @@ http-body-util = "0.1.5"
 [dev-dependencies]
 tempfile = "3"
 iroh-relay = { version = "1.4.1", features = ["server"] }
+# What CarbonDB relies on p2panda's logs for when a horizon prunes them;
+# `test_utils` opens a node's store (`Node::store`).
+p2panda = { version = "0.8.2", features = ["test_utils"] }
+p2panda-store = "0.8.2"
+p2panda-stream = "0.8.2"
 # Prints what p2panda and iroh trace in tests, when RUST_LOG asks for it.
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

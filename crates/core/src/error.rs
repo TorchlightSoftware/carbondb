@@ -51,6 +51,23 @@ pub(crate) fn stopped(service: &str, failure: &ServiceError) -> ServiceError {
     .with_details(serde_json::json!({"failure": failure}))
 }
 
+// The codes only the core gives: an op denied because the channel took its
+// device's access away before it, and a message that failed the check every
+// received op passes. The core acts on them and an app trusts them as the
+// core's, so no service may fail with one.
+pub const DENIED: &str = "DENIED";
+pub const PROTOCOL_ERROR: &str = "PROTOCOL_ERROR";
+pub const RESERVED: [&str; 2] = [DENIED, PROTOCOL_ERROR];
+
+// A service's failure as the core takes it: one with a code only the core
+// gives becomes an internal error saying so.
+pub(crate) fn from_service(error: ServiceError) -> ServiceError {
+  match RESERVED.contains(&error.code.as_str()) {
+    true => internal(format!("A service failed with {}, a code only the core gives: {}", error.code, error.message)),
+    false => error,
+  }
+}
+
 // What a call fails with when its handler has not settled it within its service's timeout.
 pub(crate) fn timed_out(key: &str, timeout: std::time::Duration) -> ServiceError {
   ServiceError::new(504, "TIMED_OUT", format!("{key} did not settle within {}ms", timeout.as_millis()))
@@ -63,6 +80,15 @@ mod tests {
 
   fn failing(code: i32) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(ffi::Error::new(code), None)
+  }
+
+  #[test]
+  fn takes_a_service_failure_as_it_is_unless_its_code_is_the_cores() {
+    let cases = [(conflict("taken"), 409, "CONFLICT"), (ServiceError::new(403, DENIED, "posing"), 500, "INTERNAL_ERROR"), (ServiceError::new(400, PROTOCOL_ERROR, "posing"), 500, "INTERNAL_ERROR")];
+    for (error, status, code) in cases {
+      let taken = from_service(error.clone());
+      assert_eq!((taken.status, taken.code.as_str()), (status, code), "{}", error.code);
+    }
   }
 
   #[test]

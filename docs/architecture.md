@@ -97,6 +97,8 @@ Every replica of a service that holds the same ops ends in the same state, whate
 
 ## Terms
 
+- **Identity**: a person, or anyone else acting in CarbonDB, as the channels they belong to know them. An identity has no key: its id is its list's, the hash of the list's origin naming its first device, and it acts only through its devices ([an identity's two channels](#an-identitys-two-channels)). Channels' members and managers are identities, and every op names one as its author.
+- **Device**: one identity on one machine: a key pair generated there for that identity, its secret kept in the system database. Its public key names the device. An op names the device that made it beside its author identity, and the device signs it in p2panda. A machine holding two identities holds two devices, which nothing links. An identity's list names the devices that act for it.
 - **Op**: a service call that writes, stamped with its author, its device, its time, the version of the service that handles it, and a hash over all of these that names it on every replica.
 - **Log row**: an op as its channel's log holds it and as it travels between devices: the op, once its first run has settled the effects it made, and its cause, if another op's call made it.
 - **Cause**: the op whose call made an op, within one channel. An op follows its cause: it is refused once its cause has failed, and published only once its cause has applied.
@@ -107,6 +109,20 @@ Every replica of a service that holds the same ops ends in the same state, whate
 - **Read set**: what an op's statements read: one row, when a statement looks it up by its whole primary key, and otherwise every table a statement read, as SQLite's authorizer reports them. See [reading one row](#reading-one-row-by-its-key).
 - **Changeset**: the rows an op's transaction changed, with their old and new values, as a SQLite session records them. It is the op's undo record, and the rows it holds, each named by its table and primary key, are the op's **write set**.
 - **Late op**: an op that sorts before ops this device has already applied.
+
+### p2panda terms
+
+The p2panda abstractions CarbonDB builds on, in p2panda's own words; [sync.md](sync.md#p2pandas-pieces) gives when each starts and ends.
+
+- **Node**: one running p2panda peer, with one signing key, its store and its network stack. CarbonDB runs one per device, signing with the device's key.
+- **Store**: a node's own SQLite file (`<device key>.p2panda.db`), holding every operation the node has received or published, by author and log. A node syncs its peers from it, so it is this device's outbox and its relay for other devices' operations, besides CarbonDB's own copy in each channel's log.
+- **Operation**: what p2panda carries: a signed header and a body. The header names its author, the signing key of the device that made it, its log and seq, and a backlink to the author's previous operation in that log. A channel's ops travel as the bodies of operations in its space. p2panda's author is a device key; CarbonDB's author is an identity.
+- **Log** and **seq**: an author's operations on one topic, numbered from 0 in the order the author wrote them, each linked to the one before. A device's position in its log for a channel is the seq revocations are counted in.
+- **Topic**: what peers gather around to exchange operations; a space, a stream and an ephemeral stream each have one.
+- **Space**: an encrypted topic with a member list of signing keys. Each channel is one space, and its devices are its members.
+- **Stream**: a topic outside any space, whose operations are signed but not encrypted, kept and synced like a space's, with no access control. Each identity's list publishes on one.
+- **Ephemeral stream**: a topic for short exchanges, signed, never stored, reaching only nodes online at the time. Pairing a device uses one.
+- **Sync session**: two nodes holding a topic catching each other up on the operations either lacks, then carrying new ones live.
 
 ## The shared order
 
@@ -156,7 +172,7 @@ When the check fails, the late op's run rolls back and the service rewinds:
 2. **Undo them.** In one transaction, the chosen ops' changesets are inverted and applied, newest first, and their results are forgotten. They are pending again. So are their outcomes in the channel's log, since they will now see what the late op changed: until each settles again, nothing reads what became of it before. Effects the late op's in-place run made are kept on its row, so its run at its place replays them.
 3. **Apply in order.** The late op is now the first pending op, so it applies at its place, then the undone ops re-run after it, in order. Each is checked in place like any late op, against the ops still applied after it.
 
-An undone op that re-runs may now succeed where it was refused, or be refused where it applied: its result is replaced. Whoever made the call was answered when it first applied; a later change of outcome is reported through [rejected after merge](../stories/backlog/rejected-after-merge.md), not built yet.
+An undone op that re-runs may now succeed where it was refused, or be refused where it applied: its result is replaced. Whoever made the call was answered when it first applied; a later failure is listed by `[@error]`, which an app watches ([services.md](services.md#error)). What became of each op is its outcome in the channel's log: applied, an error, or denied, as [access](#access) explains; why one did not apply is `[@error]`'s, written before the op's store keeps its result.
 
 ## Effects are made once
 
@@ -195,24 +211,34 @@ A read one service makes of another in its channel through `callsync`, inside an
 
 ## Removing a member, leaving and revoking a device
 
-A manager removes a member (`DELETE [channel]/members/:identity`), a member leaves (`POST [channel]/leave`), and an identity revokes a lost device in each of its channels (`DELETE [identity]/devices/:pubkey`, [services.md](services.md#identity)). Each is an op of the channel whose `cutoff` effect records, for each device it cuts off, the highest position in that device's p2panda log for the channel that the device making it holds. What it cuts off is refused past that point on every replica, whatever order the ops arrive in:
+A manager removes a member (`DELETE [channel]/members/:identity`), a member leaves (`POST [channel]/leave`), and an identity revokes a lost device (`DELETE [identity]/devices/:pubkey`, [services.md](services.md#identity)), which each of its channels then records as `POST [channel]/revoke`. Each is an op of the channel whose `revoke` effect records a revocation: for each device it covers, the highest position in that device's p2panda log for the channel that the device making it holds. The ops of each device it covers are denied past that point on every replica, whatever order the ops arrive in:
 
-- **A cutoff is a position in a device's own log, never a time.** A device's p2panda log for a channel only grows and cannot be backdated, while an op's time is the device's own word. Ops the remover held stay; ops it had not seen are refused, and so is what depended on them ([cutoffs](#cutoffs)).
-- **A removal cuts off every device of the identity:** those its list names and those the channel's log holds ops from. The member also leaves the channel's members and its manage list.
+- **A revocation is a position in a device's own log, never a time.** A device's p2panda log for a channel only grows and cannot be backdated, while an op's time is the device's own word. Ops the revoking device held stay; ops it had not seen are denied, and what depended on them fails ([access](#access)).
+- **A removal revokes every device of the identity,** its kind `member`: those its list names and those the channel's log holds ops from. The member also leaves the channel's members and its manage list.
 - **Leaving is a removal made by the member itself,** and needs no manage. Once it is published, the leaver's devices stop following the channel, delete their copies and drop the refs their channels hold to it.
-- **Revoking cuts off one device for good.** The identity's list records the revocation, so the device acts for the identity nowhere again, and each channel the identity holds on the revoking device gets a cutoff of its own. The list never names those channels, which would reveal them to anyone who knows the identity. A device re-added comes back under a new key.
-- **Welcoming the identity again ends a removal** from the welcome's place on, never a revocation.
-- **A removal refused on its merits cuts off nothing,** and one not yet decided counts. So of two managers removing each other at once, the one later in the shared order wins on every replica: the earlier is decided while the later is still undecided, and counts against it.
-- **Of two managers removing the same member at once, the earlier in the shared order decides.** Its remover's view of the member's log sets the cutoff; the later finds the identity no longer a member, is refused on its merits, and cuts off nothing. So the ops only the later remover had seen are refused, and which view wins follows the ops' times, which each device states for itself.
-- **p2panda follows.** A device of a manager of the channel takes the devices cut off out of the channel's space, as it adds members' devices ([sync.md](sync.md#which-devices-hold-which-channels)). A device it does not know of yet cannot be taken out, but its ops are refused all the same.
+- **Revoking a device revokes it for good,** its kind `device`. The identity's list records it, so the device acts for the identity nowhere again, and each channel the identity holds records a revocation of its own ([revocations follow the list](#revocations-follow-the-list)). The list never names those channels, which would reveal them to anyone who knows the identity. A device re-added comes back under a new key.
+- **A channel takes one revocation of a device.** A later one fails on its merits, so of two of the identity's devices revoking the same device at once, the earlier in the shared order decides which of its ops stay.
+- **Welcoming the identity again ends a removal** from the welcome's place on, never a device's revocation.
+- **A removal that fails on its merits revokes nothing,** and one not yet decided counts. So of two managers removing each other at once, the one later in the shared order wins on every replica: the earlier is decided while the later is still undecided, and counts against it.
+- **Of two managers removing the same member at once, the earlier in the shared order decides.** Its remover's view of the member's log sets the revocation; the later finds the identity no longer a member, fails on its merits, and revokes nothing. So the ops only the later remover had seen are denied, and which view wins follows the ops' times, which each device states for itself.
+- **p2panda follows.** A device of a manager of the channel takes the devices revoked out of the channel's space, as it adds members' devices ([sync.md](sync.md#which-devices-hold-which-channels)). A device it does not know of yet cannot be taken out, but its ops are denied all the same.
 
-### Cutoffs
+### Revocations follow the list
 
-Every replica refuses the same ops for a cutoff, whatever order they arrive in (`crate::ops::cutoffs`):
+A device revoked on the identity's list is denied in a channel only once a revocation of it is in that channel's log, which is all the channel's peers read. Every device of the identity records the revocation in each channel it holds that lacks it, as `POST [channel]/revoke`, and waits first, so the channel gets one where it can (`crate::nodes::revocations`):
 
-- **Read from the log.** A cutoff is the output of the `cutoff` effect on its op's row in the channel's log, which every replica holds alike: the identity, whether it was removed or one device revoked, and the highest seq the device making it held from each device, its position in that device's p2panda log. A table in `[channel]` would not do: a rewind of an earlier `[channel]` op would undo it with that op, and the ops it refused would have nothing left to refuse them. Each op in the log keeps its seq, which a received op's p2panda header gives and an own op's echo from p2panda records.
-- **The rule.** Before an op applies, it is refused with `403 CUT_OFF` when a cutoff in the log that is not refused here cuts its device off past the op's seq, and no welcome of its identity sits between the cutoff and the op. A removal not yet decided counts; one refused on its merits does not; a revocation no welcome ends.
-- **Settled again as cutoffs change.** When an op carrying a cutoff or a welcome is logged, or what became of one changes, the ops of the identities it names that settled otherwise than the cutoffs now say, applied though cut off or refused as cut off though no longer, are taken up again in their stores, undone where they applied, and settle again in order, as a call does when its cause changes ([causes](#causes)).
+- **The revoking device records first.** It records the revocation in each channel it holds before the list's entry goes out, so a sync of the channel with it that begins after another device read the entry carries the revocation.
+- **Every other device waits for a sync with the revoking device.** Once a sync of the channel with that device, begun after it read the entry, has ended, the channel has the revocation whenever the revoking device holds it; only where it still lacks one does this device record it. The sync's start and end are p2panda's own events for the channel, and p2panda hands over every op a sync brings before that sync's end.
+- **Or until `WAIT_FOR_REVOKER` passes,** ten minutes, should the revoking device stay away.
+- **A repeat costs nothing lasting.** Two devices that both record it, each before seeing the other's, cross: the later fails on its merits, since a channel takes one revocation of a device.
+
+### Access
+
+Every replica denies the same ops for a channel's revocations, whatever order they arrive in (`crate::ops::access`):
+
+- **Read from the log.** A revocation is the output of the `revoke` effect on its op's row in the channel's log, which every replica holds alike: the identity, its kind, `member` or `device`, and the highest seq the device making it held from each device it covers, its position in that device's p2panda log. A table in `[channel]` would not do: a rewind of an earlier `[channel]` op would undo it with that op, and the ops it denied would have nothing left to deny them. Each op in the log keeps its seq, which a received op's p2panda header gives and an own op's echo from p2panda records.
+- **The rule.** Before an op applies, the core denies it, its outcome `denied` and its error `403 DENIED`, a code only the core gives, when a revocation in the log whose op has not failed here covers its device past the op's seq, and no welcome of its identity sits between the revocation and the op. A removal not yet decided counts; one that failed on its merits does not; a device's revocation no welcome ends.
+- **Reconsidered as access changes.** When an op carrying a revocation or a welcome is logged, or what became of one changes, the ops that settled otherwise than access now says, applied though denied now or denied though no longer, are taken up again in their stores, undone where they applied, and settle again in order, as a call does when its cause changes ([causes](#causes)). Each op's outcome in the channel's log says which, so no service's store is read. An op that failed on its own merits stands, even once a revocation covers it: it applies on no replica either way, and taking it up again would hold it an error while it runs, so a removal that failed only for arriving early would not count meanwhile.
 
 ## What stays on each device
 

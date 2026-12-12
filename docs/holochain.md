@@ -54,7 +54,7 @@ A channel is CarbonDB's unit: every member's device keeps all of it, suited to g
 
 Both take an action's time from its author. Holochain checks it against the author's previous action. CarbonDB refuses an op dated too far ahead of the receiver's clock, but checks nothing against the author's previous op, so a member can date an op back to move ahead of another; the shared order follows that date. Refusing an op dated before its author's previous op is in the [backlog](../stories/backlog/backdated-ops.md).
 
-CarbonDB sets no budget on how many old ops an author may send or how much rewinding they cause. Any budget that refuses ops would have to be counted from the log alone: replicas that saw ops arrive in different orders would otherwise refuse different ops and diverge. Delaying an op is always safe, since delay never changes what replicas converge to, but refusing is not. A member who abuses old ops is removed by a manager of the channel, and their ops past the cutoff are refused on every replica ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)).
+CarbonDB sets no budget on how many old ops an author may send or how much rewinding they cause. Any budget that refuses ops would have to be counted from the log alone: replicas that saw ops arrive in different orders would otherwise refuse different ops and diverge. Delaying an op is always safe, since delay never changes what replicas converge to, but refusing is not. A member who abuses old ops is removed by a manager of the channel, and their ops past the revocation are denied on every replica ([architecture.md](architecture.md#removing-a-member-leaving-and-revoking-a-device)).
 
 ## How long a device may stay away
 

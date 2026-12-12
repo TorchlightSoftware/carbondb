@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 
-use crate::ops::results::{self, Outcome};
-use crate::testing::{actor, alice, call_now, carbon, entries, now, on, room, room_channel, service, space_now, texts};
-use crate::ops::oplog;
+use crate::ops::results::{self, OpResult};
+use crate::testing::{actor, alice, call_now, carbon, entries, error_of, now, on, room, room_channel, service, space_now, texts};
+use crate::ops::oplog::{self, Outcome};
 use crate::{Actor, Db, Routing};
 
 // The keys of the ops addressed to a store, in order.
@@ -17,12 +17,13 @@ fn logged(space: &crate::ServiceStore) -> Vec<String> {
   entries(space).into_iter().map(|op| op.key).collect()
 }
 
-// What became of each op addressed to a store, in order: applied, or refused with its status.
+// What became of each op addressed to a store, in order: applied, or not,
+// with the status `[@error]` keeps for it; 0 while it is pending.
 fn outcomes(space: &crate::ServiceStore) -> Vec<Result<(), u16>> {
   let ops = entries(space);
-  ops.iter().map(|op| match results::of(space.store(), &op.hash).unwrap() {
-    Some(Outcome::Applied { .. }) => Ok(()),
-    Some(Outcome::Refused { error, .. }) => Err(error.status),
+  ops.iter().map(|op| match results::of(space.store(), &op.hash).unwrap().map(|result| result.outcome) {
+    Some(Outcome::Applied) => Ok(()),
+    Some(_) => Err(error_of(space, &op.hash).map_or(0, |(_, error)| error.status)),
     None => Err(0),
   }).collect()
 }
@@ -41,6 +42,7 @@ fn arrives_recording(carbon: &Rc<crate::Carbon>, space: &crate::ServiceStore, sc
   carbon.receive_in(&carbon.opened(&space.id).unwrap(), oplog::LogRow { op, effects, cause: None, seq: None }).unwrap();
 }
 
+mod access;
 mod transactions;
 mod oplog_entries;
 mod run_states;
@@ -53,9 +55,11 @@ mod components;
 mod lifecycle;
 mod fetch;
 mod replicas;
-mod cutoffs;
 mod nodes;
 mod milestone;
+mod pruning;
+mod revocations;
+mod refusals;
 mod causes;
 mod reads;
 mod calls;

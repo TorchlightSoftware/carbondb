@@ -38,6 +38,26 @@ fn a_system_failure_stops_the_space_and_every_call_to_it_until_it_is_resumed() {
   assert_eq!(*states.borrow(), vec!["stopped", "idle", "applying", "idle"]);
 }
 
+#[test]
+fn a_watch_on_a_channels_status_runs_again_as_a_service_of_it_stops_and_resumes() {
+  let (_directory, carbon) = carbon();
+  let identity = alice(&carbon);
+  let room = room_channel(&carbon, &identity);
+  let space = service(&carbon, &room, "notes");
+  let seen = Rc::new(RefCell::new(vec![]));
+  let seeing = Rc::clone(&seen);
+  let notes_state = |status: Value| status["services"].as_array().unwrap().iter().find(|service| service["name"] == "notes").unwrap()["state"].clone();
+  carbon.watch(&room, Some(&identity.id), "GET [@carbon]/status", Rc::new(move |status| seeing.borrow_mut().push(notes_state(status.unwrap())))).unwrap();
+  let holder = crate::store::hold_lock(space.store().path());
+  call_now(&carbon, &space, &actor(&identity), "POST [notes]/run", insert("a")).unwrap_err();
+  drop(holder);
+  carbon.resume(&space);
+
+  let mut states = seen.borrow().clone();
+  states.dedup();
+  assert_eq!(states, vec![json!("idle"), json!("stopped"), json!("idle")]);
+}
+
 // A full disk inside a handler's own statement stops the space, whatever the
 // handler does with the error: the op is not refused, and applies on resume.
 #[test]

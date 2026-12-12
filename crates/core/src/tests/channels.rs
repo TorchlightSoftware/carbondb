@@ -13,7 +13,7 @@ fn creates_a_channel_inside_another_and_points_to_it() {
 
   let playhouse = space_now(&carbon, channel).unwrap();
   assert_eq!(logged(&playhouse), vec!["POST [channel]/origin"]);
-  let personal = carbon.carbon_store(&carbon.channel(&identity.personal).unwrap()).unwrap();
+  let personal = carbon.local_store(&carbon.channel(&identity.personal).unwrap(), "carbon").unwrap();
   assert_eq!(logged(&personal), vec!["POST [@carbon]/services", "POST [@carbon]/channel", "POST [@carbon]/channel"], "[@carbon] logs in the channel it was called on");
   assert_eq!(logged(carbon.system()), vec!["POST [@carbon]/identity"]);
   assert_eq!(playhouse.channel.id, channel, "a channel's own [channel] belongs to it");
@@ -83,10 +83,10 @@ fn a_channel_names_a_service_only_on_carbons_signed_word() {
 }
 
 #[test]
-fn only_a_builtin_service_makes_the_effects_that_pair_publish_and_cut_off() {
+fn only_a_builtin_service_makes_the_effects_that_pair_publish_and_revoke() {
   let (_directory, carbon) = carbon();
   let identity = alice(&carbon);
-  for effect in ["invite", "welcome", "accept", "request", "publish", "cutoff", "revoke"] {
+  for effect in ["invite", "welcome", "accept", "request", "publish", "revoke"] {
     let refused = on(&carbon, &identity.personal, &identity, "POST [notes]/run", json!({"do": [{"effect": effect, "input": {}}]})).unwrap_err();
     assert_eq!((refused.status, refused.message.clone()), (403, format!("Only a builtin service makes the effect {effect}")));
   }
@@ -98,7 +98,7 @@ fn only_a_manager_changes_a_channel() {
   let identity = alice(&carbon);
   let personal = space_now(&carbon, &identity.personal).unwrap();
   let stranger = Actor { identity: Some("someone-else".into()), device: None };
-  let error = call_now(&carbon, &carbon.carbon_store(&personal.channel).unwrap(), &stranger, "POST [@carbon]/channel", json!({"name": "Room"})).unwrap_err();
+  let error = call_now(&carbon, &carbon.local_store(&personal.channel, "carbon").unwrap(), &stranger, "POST [@carbon]/channel", json!({"name": "Room"})).unwrap_err();
   assert_eq!(error.status, 403);
   let leaving = call_now(&carbon, &personal, &stranger, "POST [channel]/leave", json!({})).unwrap_err();
   assert_eq!(leaving.code, "NOT_FOUND", "leaving needs no manage, only to be a member");

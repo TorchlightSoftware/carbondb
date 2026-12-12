@@ -31,30 +31,19 @@ use crate::services::Service;
 use crate::channels::channel::Kind;
 use crate::channels::service::RunState;
 use crate::Carbon;
-use crate::{Db, HandlerContext, Routing};
+use crate::{HandlerContext, Routing};
 
 pub use identities::{Identity, SYSTEM_MIGRATIONS, acting, credentials, find};
 pub(crate) use spaces::{create_effect, sign_effect};
 
-// `[@carbon]` as the core registers it. It is not a package: no peer checks
-// its version, so its version is the core's own.
+// `[@carbon]` as the core registers it. Its own calls, into the builtins and
+// the stores it creates, call nothing back.
 pub fn service() -> Service {
   Service {
-    name: "carbon".into(),
-    version: concat!("carbondb@", env!("CARGO_PKG_VERSION")).into(),
-    binding: None,
-    // The core's own work, which no quota meters.
-    quota: crate::services::quota::DEFAULT_QUOTA,
-    // The core's own calls, into the builtins and the stores it creates, which call nothing back.
-    calls: vec![],
     // Creating a channel's space waits for the identity's node to start, as
     // long as the builtins give their own p2panda effects.
     timeouts: crate::services::Timeouts::default().with("create", std::time::Duration::from_millis(2000)),
-    always: vec![],
-    health: None,
-    startup: crate::services::DEFAULT_STARTUP_TIMEOUT,
-    setup: Rc::new(|_: Rc<dyn Db>| Ok(())),
-    entry: Rc::new(entry),
+    ..Service::core("carbon", entry)
   }
 }
 

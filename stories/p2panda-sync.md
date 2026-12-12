@@ -13,7 +13,7 @@ This plan carries each channel's ops between devices and identities with p2panda
 
 ### Receiving
 
-- If an identity's list later names a device whose messages failed the check as an unlisted device, they are offered again from the signed operations its channel log's `carbon_error` keeps. That needs a way to decode a kept operation's body again, which p2panda encrypts towards the space's members.
+- If an identity's list later names a device whose messages failed the check as an unlisted device, they are offered again from the signed operations its channel's `[@error]` keeps. That needs a way to decode a kept operation's body again, which p2panda encrypts towards the space's members.
 
 ### Sync modes
 
@@ -31,7 +31,7 @@ This plan carries each channel's ops between devices and identities with p2panda
 
 ### Checking received ops
 
-- How a channel policy turns the evidence in `carbon_error` into consequences, squelching or banning a device or identity past a threshold, and who carries them out. A failed hash or author check is the same on every replica, which receives the same signed operation, so such a policy can act on the same evidence everywhere.
+- How a channel policy turns the evidence `[@error]` keeps into consequences, squelching or banning a device or identity past a threshold, and who carries them out. A failed hash or author check is the same on every replica, which receives the same signed operation, so such a policy can act on the same evidence everywhere.
 
 ### A sync API of CarbonDB's own
 

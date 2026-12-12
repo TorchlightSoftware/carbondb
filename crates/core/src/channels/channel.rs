@@ -4,8 +4,8 @@
 //! peers publish; a local channel, the system, never replicates.
 //!
 //! A channel's files sit in its identity's directory: its log, the store of
-//! its own `[channel]`, named by the channel's id, the store of its
-//! `[@carbon]`, and one store per service it names. Which channels this device
+//! its own `[channel]`, named by the channel's id, the stores of its
+//! `[@carbon]` and `[@error]`, and one store per service it names. Which channels this device
 //! holds is which logs are there; which services each holds follows from its
 //! `[channel]`. The system's sit directly in the data directory.
 
@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::error::Result;
-use crate::ops::cutoffs::Cutoffs;
+use crate::ops::access::Access;
 use crate::store::Store;
 use carbondb_service_bindings::migrations::Migration;
 
@@ -40,8 +40,8 @@ pub struct Channel {
   // Where its files sit.
   directory: PathBuf,
   log: Store,
-  // Its cutoffs as its log last held them, read again once they change.
-  cutoffs: RefCell<Option<Rc<Cutoffs>>>,
+  // Its access as its log last held it, read again once it changes.
+  access: RefCell<Option<Rc<Access>>>,
 }
 
 impl Channel {
@@ -50,7 +50,7 @@ impl Channel {
     std::fs::create_dir_all(directory).map_err(|error| crate::error::bad_request(format!("Cannot create {}: {error}", directory.display())))?;
     let log = Store::open(&log_path(directory, id))?;
     log.migrate(MIGRATIONS)?;
-    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, cutoffs: RefCell::default() })
+    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, access: RefCell::default() })
   }
 
   // Its shared log.
@@ -58,19 +58,19 @@ impl Channel {
     &self.log
   }
 
-  // The ops it refuses from devices it no longer takes ops from (`crate::ops::cutoffs`).
-  pub fn cutoffs(&self) -> Result<Rc<Cutoffs>> {
-    if let Some(cutoffs) = self.cutoffs.borrow().as_ref() {
-      return Ok(Rc::clone(cutoffs));
+  // Whose ops it takes, as its revocations and welcomes say (`crate::ops::access`).
+  pub fn access(&self) -> Result<Rc<Access>> {
+    if let Some(access) = self.access.borrow().as_ref() {
+      return Ok(Rc::clone(access));
     }
-    let cutoffs = Rc::new(Cutoffs::read(&self.log)?);
-    *self.cutoffs.borrow_mut() = Some(Rc::clone(&cutoffs));
-    Ok(cutoffs)
+    let access = Rc::new(Access::read(&self.log)?);
+    *self.access.borrow_mut() = Some(Rc::clone(&access));
+    Ok(access)
   }
 
-  // Read its cutoffs again next time, now that they changed.
-  pub fn cutoffs_changed(&self) {
-    self.cutoffs.borrow_mut().take();
+  // Read its access again next time, now that it changed.
+  pub fn access_changed(&self) {
+    self.access.borrow_mut().take();
   }
 
   // Where one of its services' stores sits.
@@ -78,9 +78,15 @@ impl Channel {
     self.directory.join(format!("{store}.db"))
   }
 
+  // The id of the store in it of one of the core's local services, by its
+  // package: `[@carbon]`'s, or `[@error]`'s.
+  pub fn local(&self, package: &str) -> String {
+    format!("{}.{package}", self.id)
+  }
+
   // The id of its `[@carbon]`'s store.
   pub fn carbon(&self) -> String {
-    format!("{}.carbon", self.id)
+    self.local("carbon")
   }
 
   pub fn directory(&self) -> &Path {

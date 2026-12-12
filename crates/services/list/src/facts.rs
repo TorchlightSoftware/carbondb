@@ -7,7 +7,7 @@
 //! chain back to the origin this way, in the channel's order, so an entry
 //! anyone else publishes on the list's topic counts for nothing. A revoked
 //! author stays named: the ops it made before it was revoked still count, as
-//! far as each channel's cutoff for it says.
+//! far as each channel's revocation of it says.
 
 use std::collections::BTreeMap;
 
@@ -37,11 +37,19 @@ pub enum Fact {
   Revoked { device: String },
 }
 
-// An author as a list names it: its key bundle, and whether it was revoked.
+// An author as a list names it: its key bundle, and the author that revoked
+// it, if one did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Author {
   pub bundle: Option<String>,
-  pub revoked: bool,
+  pub revoked_by: Option<String>,
+}
+
+impl Author {
+  // Whether it still acts for the list.
+  pub fn acting(&self) -> bool {
+    self.revoked_by.is_none()
+  }
 }
 
 // An entry of a list, as its stream carries it.
@@ -85,16 +93,16 @@ pub fn names(list: &str, arrived: &[Signed], device: &str) -> bool {
 // The authors after an entry, when the authors before it admit it: its
 // origin, the first; an author listed, or revoked, by one acting for the list.
 fn admit(list: &str, mut listed: BTreeMap<String, Author>, signed: &Signed) -> BTreeMap<String, Author> {
-  let acting = listed.get(&signed.signer).is_some_and(|author| !author.revoked);
+  let acting = listed.get(&signed.signer).is_some_and(Author::acting);
   match &signed.entry.fact {
     Fact::Origin { device, bundle } if listed.is_empty() && *device == signed.signer && id_of(device) == list => {
-      listed.insert(device.clone(), Author { bundle: bundle.clone(), revoked: false });
+      listed.insert(device.clone(), Author { bundle: bundle.clone(), revoked_by: None });
     }
     Fact::Author { device, bundle } if acting => {
-      listed.entry(device.clone()).or_insert(Author { bundle: bundle.clone(), revoked: false });
+      listed.entry(device.clone()).or_insert(Author { bundle: bundle.clone(), revoked_by: None });
     }
     Fact::Revoked { device } if acting => {
-      listed.entry(device.clone()).and_modify(|author| author.revoked = true);
+      listed.entry(device.clone()).and_modify(|author| author.revoked_by = Some(signed.signer.clone()));
     }
     _ => {}
   }
@@ -166,16 +174,20 @@ mod tests {
     let list = id_of("a1");
     let revoke = |device: &str| Fact::Revoked { device: device.into() };
     let listed = [signed("a1", &list, 1, origin("a1")), signed("a1", &list, 2, author("b2"))];
-    let cases: [(&str, Vec<Signed>, &[&str]); 4] = [
-      ("revoked by the origin", vec![signed("a1", &list, 3, revoke("b2"))], &["b2"]),
+    // Each case: why, the entries after the listing, and each device revoked with who revoked it.
+    type Case<'a> = (&'a str, Vec<Signed>, &'a [(&'a str, &'a str)]);
+    let cases: [Case; 5] = [
+      ("revoked by the origin", vec![signed("a1", &list, 3, revoke("b2"))], &[("b2", "a1")]),
+      ("revoked by another author", vec![signed("a1", &list, 3, author("c3")), signed("c3", &list, 4, revoke("b2"))], &[("b2", "c3")]),
       ("revoked by a device not listed", vec![signed("x7", &list, 3, revoke("b2"))], &[]),
-      ("a revoked author revokes no one", vec![signed("a1", &list, 3, revoke("b2")), signed("b2", &list, 4, revoke("a1"))], &["b2"]),
-      ("nor lists anyone", vec![signed("b2", &list, 3, revoke("b2")), signed("b2", &list, 4, author("c3"))], &["b2"]),
+      ("a revoked author revokes no one", vec![signed("a1", &list, 3, revoke("b2")), signed("b2", &list, 4, revoke("a1"))], &[("b2", "a1")]),
+      ("nor lists anyone", vec![signed("b2", &list, 3, revoke("b2")), signed("b2", &list, 4, author("d4"))], &[("b2", "b2")]),
     ];
     for (why, later, revoked) in cases {
       let read = authors(&list, &[listed.to_vec(), later].concat());
-      assert_eq!(read.iter().filter(|(_, author)| author.revoked).map(|(device, _)| device.as_str()).collect::<Vec<_>>(), revoked, "{why}");
-      assert!(!read.contains_key("c3"), "{why}");
+      let by: Vec<(&str, &str)> = read.iter().filter_map(|(device, author)| author.revoked_by.as_deref().map(|by| (device.as_str(), by))).collect();
+      assert_eq!(by, revoked, "{why}");
+      assert!(!read.contains_key("d4"), "{why}");
       assert!(names(&list, &[listed.to_vec(), vec![signed("a1", &list, 3, revoke("b2"))]].concat(), "b2"), "{why}: still named");
     }
   }

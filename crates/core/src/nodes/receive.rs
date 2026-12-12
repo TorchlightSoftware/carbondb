@@ -10,8 +10,9 @@
 //! receiving identity's node follows the list for from then on. The p2panda signature covers the
 //! effects, which the op's hash does not.
 //!
-//! - A message that fails is kept as evidence in its channel's log
-//!   (`carbon_error`), never applied, and acknowledged once kept.
+//! - A message that fails is kept as evidence in its channel's `[@error]`
+//!   (`crate::services::error`), with a code only the core gives, never
+//!   applied, and acknowledged once kept.
 //! - One whose device is not yet listed is held unacknowledged and offered
 //!   again after every commit and whenever a list's authors change, since the
 //!   entry listing a newly welcomed device can arrive later; after
@@ -33,8 +34,8 @@ use crate::carbon::Carbon;
 use crate::Op;
 use crate::ops::oplog::LogRow;
 use crate::ops::clock;
-use crate::ops::errors::{self, Evidence};
 use crate::ops::op::hash_holds;
+use crate::services::error::Message;
 
 // How long a message whose device its identity's list does not name is held before it fails.
 pub const UNLISTED_FOR: Duration = Duration::from_secs(2 * 60 * 60);
@@ -109,8 +110,8 @@ impl Carbon {
 
   // Keep a message that failed the check as evidence, and acknowledge it once kept.
   fn refuse_message(self: &Rc<Self>, followed: &Followed, arrival: &Arrival, failed: &str) {
-    let evidence = Evidence { operation: arrival.operation.to_hex(), author: arrival.author.clone(), arrived: clock::wall(), failed: failed.to_string(), signed: arrival.signed.clone() };
-    match self.channel(&arrival.space).and_then(|channel| errors::record(channel.log(), &evidence)) {
+    let message = Message { operation: arrival.operation.to_hex(), author: arrival.author.clone(), arrived: clock::wall(), failed: failed.to_string(), signed: arrival.signed.clone() };
+    match self.channel(&arrival.space).and_then(|channel| self.note_message(&channel, &message)) {
       Ok(()) => followed.ack(arrival.operation),
       Err(error) => eprintln!("[carbondb] {} could not keep evidence: {}", arrival.space, error.message),
     }

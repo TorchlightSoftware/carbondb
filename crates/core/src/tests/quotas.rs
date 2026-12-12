@@ -64,7 +64,7 @@ fn a_service_makes_no_value_longer_than_2_mb_though_the_core_records_longer_ops(
   assert!(refused.message.contains("too big"), "{refused:?}");
   run(json!({"query": "INSERT INTO note (id, text) SELECT 'n' || value, hex(zeroblob(900000)) FROM json_each('[1, 2, 3]')"})).unwrap();
   let op = entries(&notes).pop().unwrap();
-  let Some(Outcome::Applied { .. }) = results::of(notes.store(), &op.hash).unwrap() else { panic!("applied") };
+  let Some(OpResult { outcome: Outcome::Applied, .. }) = results::of(notes.store(), &op.hash).unwrap() else { panic!("applied") };
   let changeset = notes.store().get("SELECT length(changeset) AS bytes FROM carbon_result WHERE hash = ?", &[json!(op.hash)]).unwrap();
   assert!(changeset["bytes"].as_u64().unwrap() > 5_000_000, "the op's changeset, kept by the core: {changeset}");
   assert_eq!(notes.store().reader().unwrap().all("SELECT id FROM note ORDER BY id", &[]).unwrap().len(), 3);

@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use carbondb_service_bindings::error::{Result, bad_request, conflict, forbidden, not_found, unknown};
 use carbondb_service_bindings::{Db, HandlerContext, Package, migrations};
+use carbondb_service_bindings::context::{Context, settle};
 use facts::{Entry, Fact, Place};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,8 +46,6 @@ struct Listing {
   bundle: Option<String>,
 }
 
-type Context = Rc<dyn HandlerContext>;
-
 fn entry(context: Context) {
   let resource = context.resource().to_string();
   match (context.method(), resource.as_str()) {
@@ -57,10 +56,6 @@ fn entry(context: Context) {
     ("GET", "/authors") => settle(&context, authors(context.as_ref())),
     (method, resource) => settle(&context, Err(unknown(method, resource))),
   }
-}
-
-fn settle(context: &Context, result: Result<Value>) {
-  let _ = context.settle(result);
 }
 
 // Record a fact about a device, then publish it at this op's place, and answer once published.

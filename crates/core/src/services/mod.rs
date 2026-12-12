@@ -1,5 +1,5 @@
-//! The services this device runs: `[@carbon]`, the one the core implements
-//! itself; the builtin packages `[channel]`, `[identity]` and `[list]`; and the app
+//! The services this device runs: the local services the core implements
+//! itself, `[@carbon]` and `[@error]`; the builtin packages `[channel]`, `[identity]` and `[list]`; and the app
 //! services the runtime registers at startup. A service is its name, whether
 //! it is local (`[@name]`, run once on this device) or replicated, its
 //! version, its `sql` binding, its quota, the work each call to it may do
@@ -8,13 +8,14 @@
 //! up its schema, and its entry point. Each space runs one service; CarbonDB routes a
 //! call to that service's entry point, which routes method and resource itself.
 //!
-//! Every service but `[@carbon]` is a package, a component the WASM host runs
+//! Every service but the core's own is a package, a component the WASM host runs
 //! (`crate::wasm`), registered under the name the app gives it, which
 //! overrides the canonical name in its service.toml. A package is registered
 //! as soon as it is read, so ops on it carry its version, but it is ready
 //! only once its component has compiled: until then no space sets it up.
 
 pub mod carbon;
+pub mod error;
 pub mod quota;
 
 use std::cell::RefCell;
@@ -129,6 +130,25 @@ impl Service {
       entry: Rc::new(move |call: Rc<ServiceCall>| entry(call)),
     }
   }
+
+  // One of the core's own local services, host code rather than a package,
+  // answering in every channel as `[@name]`. No peer checks its version, so
+  // its version is the core's own, and no quota meters its work.
+  pub(crate) fn core(name: &str, entry: impl Fn(Rc<ServiceCall>) + 'static) -> Service {
+    Service {
+      name: name.into(),
+      version: concat!("carbondb@", env!("CARGO_PKG_VERSION")).into(),
+      binding: None,
+      quota: quota::DEFAULT_QUOTA,
+      calls: vec![],
+      timeouts: Timeouts::default(),
+      always: vec![],
+      health: None,
+      startup: DEFAULT_STARTUP_TIMEOUT,
+      setup: Rc::new(|_: Rc<dyn Db>| Ok(())),
+      entry: Rc::new(entry),
+    }
+  }
 }
 
 #[derive(Default)]
@@ -139,11 +159,12 @@ pub struct Services {
 }
 
 impl Services {
-  // What every CarbonDB starts with: `[@carbon]`; the builtin packages are
-  // registered as they compile, as an app's are.
+  // What every CarbonDB starts with: `[@carbon]` and `[@error]`; the builtin
+  // packages are registered as they compile, as an app's are.
   pub fn builtin() -> Result<Services> {
     let services = Services::default();
     services.register(carbon::service())?;
+    services.register(error::service())?;
     Ok(services)
   }
 

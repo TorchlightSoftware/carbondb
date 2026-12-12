@@ -15,7 +15,7 @@ fn logs_every_op_it_receives_and_keeps_what_became_of_it_as_its_result() {
   let applied = &entries(&space)[0];
   assert_eq!((&applied.author, &applied.device, &applied.input, applied.version.as_str()), (&Some(identity.id.clone()), &Some(identity.device.clone()), &script, "notes-v1"));
   let calls = json!([{"key": "POST [notes]/run", "input": {"do": [{"insert": "a"}]}, "output": []}]);
-  assert_eq!(results::of(space.store(), &applied.hash).unwrap(), Some(Outcome::Applied { output: json!([[]]), calls }));
+  assert_eq!(results::of(space.store(), &applied.hash).unwrap(), Some(OpResult { outcome: Outcome::Applied, output: json!([[]]), calls }));
   assert_eq!(oplog::effects(space.channel.log(), &applied.hash).unwrap(), Some(vec![]), "a call to the same service is no effect");
   assert_eq!(texts(&space.store().reader().unwrap()).unwrap(), json!(["a"]));
 }

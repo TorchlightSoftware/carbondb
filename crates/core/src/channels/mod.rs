@@ -29,7 +29,7 @@ use crate::ops::pointers::Pointer;
 use crate::store::Reader;
 use crate::Db;
 use channel::{Channel, Kind, held_in};
-use service::{CARBON, RunState, Runs, ServiceStore};
+use service::{LOCAL, RunState, Runs, ServiceStore, local_package};
 
 // How an opened store reaches whoever asked for it.
 pub type Opened = Box<dyn FnOnce(Result<Rc<ServiceStore>>)>;
@@ -107,12 +107,13 @@ impl Carbon {
     self.open_store(channel, &id, Runs { package: "channel".into(), name: "channel".into() })
   }
 
-  // A channel's `[@carbon]`, the system database's for the system.
-  pub(crate) fn carbon_store(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<Rc<ServiceStore>> {
-    if let Some(store) = self.opened(&channel.carbon()) {
+  // A channel's store for one of the core's local services, by its package;
+  // the system's `[@carbon]`'s is the system database's.
+  pub(crate) fn local_store(self: &Rc<Self>, channel: &Rc<Channel>, package: &str) -> Result<Rc<ServiceStore>> {
+    if let Some(store) = self.opened(&channel.local(package)) {
       return Ok(store);
     }
-    let store = Rc::new(ServiceStore::carbon(channel, self.services().get("carbon")?)?);
+    let store = ServiceStore::local(channel, &self.services().get(package)?)?;
     self.keep(&store)?;
     self.drain(&store);
     Ok(store)
@@ -120,9 +121,9 @@ impl Carbon {
 
   // The store of a service a channel names, by the name it gives it.
   pub(crate) fn named_store(self: &Rc<Self>, channel: &Rc<Channel>, name: &str) -> Result<Rc<ServiceStore>> {
-    match name {
-      "channel" => self.channel_store(channel),
-      CARBON => self.carbon_store(channel),
+    match (name, local_package(name)) {
+      ("channel", _) => self.channel_store(channel),
+      (_, Some(package)) => self.local_store(channel, package),
       _ => {
         let (id, package) = self.service_named(&channel.id, name)?;
         self.open_store(channel, &id, Runs { package, name: name.to_string() })
@@ -289,14 +290,15 @@ pub(crate) fn pointer_to(row: &LogRow) -> Pointer {
   Pointer { hash: row.op.hash.clone(), time: row.op.time, device: row.op.device.clone() }
 }
 
-// The stores of a channel on this device: its `[channel]`'s, its
-// `[@carbon]`'s, and one for each service its `[channel]` names.
+// The stores of a channel on this device: its `[channel]`'s, its local
+// services', and one for each service its `[channel]` names.
 fn stores_of(channel: &Channel) -> Result<Vec<String>> {
   let reader = Reader::open(&channel.store_path(&channel.id))?;
   let named = reader.all("SELECT space FROM service", &[]);
   reader.end()?;
   let named = named?.iter().filter_map(|row| row["space"].as_str().map(str::to_string)).collect::<Vec<_>>();
-  Ok([channel.id.clone(), channel.carbon()].into_iter().chain(named).collect())
+  let local = LOCAL.iter().map(|package| channel.local(package));
+  Ok(std::iter::once(channel.id.clone()).chain(local).chain(named).collect())
 }
 
 // Remove a database file and its write-ahead files.

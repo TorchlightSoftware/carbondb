@@ -3,17 +3,15 @@
 //! the host offers no multicast, as some CI containers do; an iroh relay
 //! the test runs on localhost, with mDNS off, the pairing code standing in
 //! for bootstrap; and a configured bootstrap, a third p2panda node behind the
-//! same relay. The relay serves plain HTTP in dev mode, since p2panda's node
-//! builder offers no way to trust a self-signed certificate.
+//! same relay.
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::time::Duration;
 
-use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+use iroh_relay::server::Server;
 
 use super::*;
-use crate::nodes::{network_id, runtime};
-use crate::testing::{CHAT, add, awaited, found, on, on_awaited, syncing, until_within};
+use crate::testing::{CHAT, add, awaited, found, on, on_awaited, relay, relayed, syncing, until_within};
 
 // How long two devices may take to find each other and sync.
 const NETWORK: Duration = Duration::from_secs(60);
@@ -64,19 +62,9 @@ fn flow(sync: &str) {
   until_within(NETWORK, || chat(&one, &alice.personal, &alice) == ["from the phone", "from the laptop"]);
 }
 
-// An iroh relay on localhost, serving plain HTTP, and its URL.
-fn relay() -> (Server, String) {
-  let mut config = ServerConfig::default();
-  config.relay = Some(RelayConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))));
-  let server = runtime().block_on(Server::spawn(config)).unwrap();
-  let url = format!("http://{}", server.http_addr().unwrap());
-  (server, url)
-}
-
 // A p2panda node on CarbonDB's network behind a relay, as a bootstrap for others: its id.
 fn bootstrap(relay: &str) -> (p2panda::Node, String) {
-  let builder = p2panda::builder().network_id(network_id()).mdns_mode(p2panda::network::MdnsDiscoveryMode::Disabled).relay_url(relay.parse().unwrap());
-  let node = runtime().block_on(builder.spawn()).unwrap();
+  let node = relayed(relay, None);
   let id = node.id().to_hex();
   (node, id)
 }
@@ -185,21 +173,21 @@ fn identities_join_channels_both_ways_and_a_members_new_device_follows_its_list(
   until_within(NETWORK, || holds(sallys, &desk, "chat") && holds(laptop, &desk, "chat"));
 }
 
-// The devices a channel cuts off, on a device.
-fn cut_devices(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
-  carbon.opened(channel).and_then(|store| store.channel.cutoffs().ok()).map(|cutoffs| cutoffs.cut_devices().into_iter().collect()).unwrap_or_default()
+// The devices a channel revoked, on a device.
+fn revoked_devices(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
+  carbon.opened(channel).and_then(|store| store.channel.access().ok()).map(|access| access.revoked_devices().into_iter().collect()).unwrap_or_default()
 }
 
 #[test]
-fn a_revoked_device_is_cut_off_in_each_channel_of_its_identity_and_a_member_who_leaves_drops_the_channel() {
+fn a_revoked_device_is_revoked_in_each_channel_of_its_identity_and_a_member_who_leaves_drops_the_channel() {
   let at = sally_in_alices_room();
   let Room { phone, sallys, sally, room, .. } = &at;
   let sallys_laptop = sallys_laptop(&at);
 
-  // Sally revokes her laptop: her list marks it revoked, and alice's room cuts it off.
+  // Sally revokes her laptop: her list marks it revoked, and alice's room revokes it.
   let revoked = on_awaited(sallys, &sally.channel, sally, &format!("DELETE [identity]/devices/{}", sallys_laptop.device), Value::Null).unwrap();
   assert_eq!(revoked, json!({"pubkey": sallys_laptop.device, "revoked": true}));
-  until_within(NETWORK, || cut_devices(phone, room) == [sallys_laptop.device.clone()]);
+  until_within(NETWORK, || revoked_devices(phone, room) == [sallys_laptop.device.clone()]);
   let authors = on(sallys, &sally.channel, sally, "GET [list]/authors", Value::Null).unwrap();
   let laptops = authors.as_array().unwrap().iter().find(|author| author["device"] == json!(sallys_laptop.device)).unwrap();
   assert_eq!(laptops["revoked_by"], json!(sally.device));
@@ -208,5 +196,5 @@ fn a_revoked_device_is_cut_off_in_each_channel_of_its_identity_and_a_member_who_
   on_awaited(sallys, room, sally, "POST [channel]/leave", Value::Null).unwrap();
   until_within(NETWORK, || !members(phone, room).contains(&sally.id));
   until_within(NETWORK, || !holds(sallys, room, "chat"));
-  assert!(cut_devices(phone, room).contains(&sally.device), "sally's phone is cut off");
+  assert!(revoked_devices(phone, room).contains(&sally.device), "sally's phone is revoked");
 }

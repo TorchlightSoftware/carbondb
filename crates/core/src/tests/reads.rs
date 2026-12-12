@@ -188,8 +188,7 @@ fn a_call_to_a_service_the_caller_does_not_declare_is_refused_on_every_device() 
   arrives(&carbon, &books, entry(), 10);
   assert_eq!(outcomes(&roles), vec![Ok(()), Err(400)]);
   assert_eq!(outcomes(&books), vec![Ok(())]);
-  let refused = results::of(roles.store(), &entries(&roles)[1].hash).unwrap();
-  let Some(Outcome::Refused { error, .. }) = refused else { panic!("refused") };
+  let Some((_, error)) = error_of(&roles, &entries(&roles)[1].hash) else { panic!("refused") };
   assert_eq!(error.message, "[roles] calls POST [books]/run, but its service.toml does not name [books] in `calls`");
 }
 

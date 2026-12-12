@@ -8,7 +8,8 @@
 //! reads a p2panda stream (`lists`): its own identity's, and those of the
 //! identities it meets in its channels. Devices join identities, and
 //! identities channels, by pairing (`pairing`), and leave them, or have a
-//! device revoked, by cutoffs (`removals`).
+//! device revoked, by revocations (`removals`), which every device of an
+//! identity records as its list revokes a device (`revocations`).
 //!
 //! Every node in the process runs on one multi-threaded tokio runtime of its
 //! own (`runtime`), not on the core's thread: that thread runs SQLite,
@@ -24,6 +25,7 @@ pub mod pairing;
 mod publish;
 pub mod receive;
 pub(crate) mod removals;
+pub(crate) mod revocations;
 pub(crate) mod spaces;
 
 use std::cell::RefCell;
