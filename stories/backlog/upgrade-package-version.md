@@ -13,6 +13,7 @@ A device runs one version of a service at a time. After the move, that version d
 - Whether a package names the versions it supersedes, or the upgrade op names both.
 - What a device that lacks the new version does with ops from it: hold the service at that op until the app upgrades, or refuse them, as it refuses an op made for another version today.
 - How migrations run across versions.
+- Where a migration that changes cells already in a store (a column with a non-null default, a backfill) takes effect. A service's migrations run in its setup, outside the shared order, whose change the store's cell hash records apart from any op ([architecture.md](../../docs/architecture.md#each-stores-cell-hash)): the hash now stays true, but its value as of a place before the migration counts the migrated cells, and devices on different versions hash the same ops differently, so horizons compared across the move would not match. Taking effect at the move's place in the shared order, with its change recorded there, would keep both right.
 
 ## Related
 

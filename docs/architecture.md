@@ -250,6 +250,15 @@ The read set and changeset never travel with an op. Each replica works out both 
 
 What travels is the log row: the op, the effects its first run made, and its cause.
 
+### Each store's cell hash
+
+Each store keeps a 32-byte hash of every cell its service's tables hold, a cell being a table, a row's key, a column's place and the value there (`crate::store::cells`), so devices can compare stores, and check one sent to them, without sending or rebuilding them:
+
+- **A multiset hash over ristretto255.** Each cell hashes to a point and the store's hash is their sum, so cells are added and taken away in any order. A null is no cell, so a column added later changes nothing.
+- **Kept as changes, with each result.** An op's changeset gives the change it made: an insert adds the new row's cells, a delete takes away the old row's, an update swaps the cells of the columns it changed. Each result keeps that change, and the store keeps the change its service's setup made (`carbon_setup`), so the hash as of any place is setup's plus the change of each op applied up to there, read off the results with no rebuild and no second copy (`crate::ops::results`).
+- **Rewinds keep it right.** A late op applied in place changes no row a later op touched, so its change is the same as at its place; a rewind forgets the changes of the ops it undoes with their results, and records them again as they run again. Tests deliver ops in every order, rewinds included, and check the hash against the tables read whole, and the hash as of each place against a replica that received only the ops up to it.
+- **Only replicated stores' hashes mean anything.** A local store, `[@error]` or `[@carbon]`, is never compared between devices nor pruned by a horizon, and `[@error]` is written outside ops, so its hash is not kept true.
+
 ## Watches
 
 A watch re-runs its GET after every commit that wrote a table it read. Undoing ops in a rewind is such a commit, and so is every op that re-runs after it, so a watch may briefly show the state between them; once the rewind settles, it shows the settled state.

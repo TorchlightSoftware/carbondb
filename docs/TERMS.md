@@ -67,3 +67,4 @@ Agreed, not built ([horizons](../stories/horizons.md)).
 - **Exclusion**: an op, signed by two thirds of the managers, taking devices out of a horizon's electorate when a majority never returns.
 - **Prune**: dropping history behind a decided horizon: op log rows, changesets, and the indexes of what each op wrote and read. Tables stay. Each device keeps only its own ops that did not apply.
 - **Snapshot**: a store's state at a horizon, from which a device catches up instead of replaying from the origin.
+- **Cell hash**: a store's 32-byte multiset hash of every cell its tables hold (table, key, column, value), kept as each op's change to it, so its value at any place, a horizon's cutline included, is read off the results. Built ([architecture.md](architecture.md#each-stores-cell-hash)).

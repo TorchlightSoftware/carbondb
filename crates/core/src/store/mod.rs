@@ -46,6 +46,7 @@ pub use carbondb_service_bindings::Db;
 use carbondb_service_bindings::migrations::{self, Migration};
 
 pub mod as_of;
+pub mod cells;
 pub mod changeset;
 pub(crate) mod scratch;
 
@@ -58,7 +59,7 @@ use crate::sql::authorizer::{Read, Shared, start_reading, stop_reading, unrecord
 use crate::error::{Result, ServiceError, bad_request, is_system_failure, sqlite, system_failure};
 
 // The core's own record of a space, which no rewind undoes.
-const UNRECORDED: [&str; 4] = ["carbon_pointer", "carbon_result", "carbon_write", MIGRATED];
+const UNRECORDED: [&str; 5] = ["carbon_pointer", "carbon_result", "carbon_write", "carbon_setup", MIGRATED];
 
 // Where a file tracks the migrations of the core's own tables.
 const MIGRATED: &str = "carbon_migrations";
@@ -120,6 +121,11 @@ impl Store {
   // Forget the failure once it is fixed by hand, as the space resumes.
   pub fn clear_failure(&self) {
     self.failure.borrow_mut().take();
+  }
+
+  // The hash of its service's tables read whole (`cells`).
+  pub fn cell_hash(&self) -> Result<cells::CellHash> {
+    cells::of_tables(self.connection())
   }
 
   // Open a write transaction and start recording its changes and the tables it reads.

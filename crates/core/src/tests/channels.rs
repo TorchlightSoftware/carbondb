@@ -151,3 +151,21 @@ fn a_ref_to_the_same_channel_replaces_the_last() {
   let refs = on(&carbon, &identity.personal, &identity, "GET [channel]/refs", Value::Null).unwrap();
   assert_eq!(refs, json!([{"channel": "c1", "kind": "team", "name": "Sales West", "slug": "sales-west", "cascade": []}]));
 }
+
+// Every replicated store's running cell hash, read off its results, is the
+// hash of its tables read whole, what its service's setup wrote included,
+// such as `[channel]`'s record of its migrations.
+#[test]
+fn each_replicated_stores_running_cell_hash_is_the_hash_of_its_tables_setup_included() {
+  let (_directory, carbon) = carbon();
+  let identity = alice(&carbon);
+  room(&carbon, &identity);
+  let replicated: Vec<_> = carbon.open_stores().into_iter().filter(|store| !crate::channels::service::LOCAL.contains(&store.runs.package.as_str())).collect();
+  assert!(replicated.iter().any(|store| store.runs.package == "channel"), "[channel] stores are among them");
+  for store in replicated {
+    assert_eq!(crate::ops::results::cells_as_of(store.store(), None).unwrap(), store.store().cell_hash().unwrap(), "{} ({})", store.id, store.runs.package);
+  }
+  let channel = carbon.opened(&identity.personal).unwrap();
+  let setup = channel.store().reader().unwrap().get("SELECT cells FROM carbon_setup", &[]).unwrap();
+  assert_ne!(setup["cells"], json!(crate::store::cells::CellHash::empty().to_hex()), "[channel]'s setup wrote cells of its own");
+}

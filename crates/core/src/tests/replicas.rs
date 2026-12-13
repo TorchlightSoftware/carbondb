@@ -55,11 +55,26 @@ fn replica(rows: &[&LogRow]) -> (tempfile::TempDir, Rc<Carbon>, Rc<ServiceStore>
   (directory, carbon, space)
 }
 
-// What a replica holds: its notes, and what became of each op in the shared order.
+// What a replica holds: its notes, what became of each op in the shared
+// order, and its running cell hash, which must be the hash of its tables read whole.
 fn state(space: &ServiceStore) -> Value {
   let ops = entries(space);
   let results: Vec<Value> = ops.iter().map(|op| json!([op.key, results::of(space.store(), &op.hash).unwrap()])).collect();
-  json!({"notes": texts(&space.store().reader().unwrap()).unwrap(), "results": results})
+  let cells = results::cells_as_of(space.store(), None).unwrap();
+  assert_eq!(cells, space.store().cell_hash().unwrap(), "the running cell hash is the hash of the tables");
+  json!({"notes": texts(&space.store().reader().unwrap()).unwrap(), "results": results, "cells": cells.to_hex()})
+}
+
+// A replica's cell hash as of each op's place equals the hash of a replica
+// that received only the ops up to it, so the hash at a place is read off
+// the results with no rebuild.
+fn hashes_as_of_each_place(name: &str, rows: &[LogRow], space: &ServiceStore) {
+  for op in entries(space) {
+    let place = crate::channels::pointer_to(&LogRow::new(op.clone()));
+    let up_to: Vec<&LogRow> = rows.iter().filter(|row| !place.before(&crate::channels::pointer_to(row))).collect();
+    let (_directory, _carbon, partial) = replica(&up_to);
+    assert_eq!(results::cells_as_of(space.store(), Some(&place)).unwrap(), partial.store().cell_hash().unwrap(), "{name}: as of {}", op.time);
+  }
 }
 
 // Every order of the indices 0..n.
@@ -79,6 +94,7 @@ fn converges(name: &str, ops: &[Made], expected: Value) {
   let (_in_order, _carbon, in_order) = replica(&rows.iter().collect::<Vec<_>>());
   let settled = state(&in_order);
   assert_eq!(settled["notes"], expected, "{name}: in order");
+  hashes_as_of_each_place(name, &rows, &in_order);
   for order in orders(rows.len()) {
     let delivered: Vec<&LogRow> = order.iter().map(|at| &rows[*at]).collect();
     let (_directory, _carbon, space) = replica(&delivered);

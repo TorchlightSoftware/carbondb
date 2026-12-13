@@ -11,14 +11,24 @@ CREATE TABLE IF NOT EXISTS carbon_pointer (
 -- by the op's hash. An op is applied, with its output, or not, an error or
 -- denied, why being `[@error]`'s to keep; either way with the calls it made,
 -- the tables and rows it read, and its changeset, its undo record, whose
--- tables are its write set. An op that did not apply rolled its writes back,
--- so its changeset is empty. Results never leave this device, and a rewind
--- replaces them. The pointers with no result yet are pending.
+-- tables are its write set; and the change its changeset made to the store's
+-- cell hash (`crate::store::cells`), in hex. An op that did not apply rolled
+-- its writes back, so its changeset is empty and changed no cell. Results
+-- never leave this device, and a rewind replaces them. The pointers with no
+-- result yet are pending.
 CREATE TABLE IF NOT EXISTS carbon_result (
   hash TEXT PRIMARY KEY,
   outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'error', 'denied')),
   output TEXT,
   calls TEXT NOT NULL,
   read_set TEXT NOT NULL DEFAULT '[]',
-  changeset BLOB NOT NULL DEFAULT x''
+  changeset BLOB NOT NULL DEFAULT x'',
+  cells TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- The cell hash the service's setup left its tables at, before any op, in
+-- hex: each setup adds the change its changeset made.
+CREATE TABLE IF NOT EXISTS carbon_setup (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  cells TEXT NOT NULL
 ) WITHOUT ROWID;

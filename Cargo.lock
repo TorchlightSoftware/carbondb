@@ -492,11 +492,13 @@ name = "carbondb"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "blake3",
  "bytes",
  "carbondb-service-bindings",
  "carbondb-svc-channel",
  "carbondb-svc-identity",
  "carbondb-svc-list",
+ "curve25519-dalek 4.1.3",
  "getrandom 0.4.3",
  "http",
  "http-body-util",

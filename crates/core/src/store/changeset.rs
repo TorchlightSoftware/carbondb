@@ -39,7 +39,7 @@ pub fn rows(changeset: &[u8]) -> Result<Vec<Row>> {
 // The row one change touches, its key's values in key order, as a read
 // names it: an insert names it by its new key, an update or a delete by its
 // old one. A changeset marks each key column with its place in the key.
-fn changed_row(item: &ChangesetItem) -> rusqlite::Result<Row> {
+pub(crate) fn changed_row(item: &ChangesetItem) -> rusqlite::Result<Row> {
   let op = item.op()?;
   let value = |column: usize| match op.code() {
     Action::SQLITE_INSERT => item.new_value(column),
@@ -47,8 +47,13 @@ fn changed_row(item: &ChangesetItem) -> rusqlite::Result<Row> {
   };
   let mut keys: Vec<(u8, usize)> = item.pk()?.iter().enumerate().filter(|(_, in_key)| **in_key != 0).map(|(column, in_key)| (*in_key, column)).collect();
   keys.sort();
-  let key = keys.into_iter().map(|(_, column)| Ok(from_sql(Sql::try_from(value(column)?)?))).collect::<rusqlite::Result<Vec<Value>>>()?;
-  Ok(Row { table: op.table_name().to_string(), key: Value::Array(key).to_string() })
+  let key = keys.into_iter().map(|(_, column)| Ok(Sql::try_from(value(column)?)?)).collect::<rusqlite::Result<Vec<Sql>>>()?;
+  Ok(Row { table: op.table_name().to_string(), key: key_text(key) })
+}
+
+// A row's key as text: its key columns' values, in key order, as a JSON array.
+pub(crate) fn key_text(values: Vec<Sql>) -> String {
+  Value::Array(values.into_iter().map(from_sql).collect()).to_string()
 }
 
 // A row's values, in its table's column order, as SQLite holds them.

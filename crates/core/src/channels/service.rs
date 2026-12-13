@@ -252,15 +252,17 @@ impl ServiceStore {
   }
 
   // Set up its service here: its `setup` in a transaction of its own, outside
-  // any op, then the check every table's keys must pass. A space is set up
-  // only while it initializes, so no op is applying.
+  // any op, then the check every table's keys must pass, and what it changed
+  // added to the cell hash setup leaves (`crate::store::cells`). A space is
+  // set up only while it initializes, so no op is applying.
   pub fn set_up(self: &Rc<Self>, service: &Rc<Service>) -> Result<()> {
     self.store.write(|store| {
       let binding = Rc::new(DbBinding { space: Rc::clone(self), window: CallWindow { service: true, op: None, account: None }, open: Cell::new(true) });
       let initialized = (service.setup)(Rc::clone(&binding) as Rc<dyn Db>);
       binding.open.set(false);
       initialized?;
-      check_keys(store)
+      check_keys(store)?;
+      crate::ops::results::set_up(store, &store.changeset()?)
     })?;
     self.service.replace(Some(Rc::clone(service)));
     Ok(())
