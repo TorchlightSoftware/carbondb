@@ -14,6 +14,12 @@
 //! there has settled here; never by its clock. Which horizon it last pruned
 //! behind is kept (`carbon_pruned`), so a horizon an exclusion undoes after
 //! stops the channel here (`crate::calls::horizons`).
+//!
+//! The node's p2panda store keeps each device's log from its cutline op on
+//! (`crate::nodes::store`). A device that took a log from a peer pruned
+//! that far checks no log there starts later than a horizon's cutlines
+//! leave out (`withheld`): a later start means a peer withheld the ops
+//! between, which neither a snapshot nor any log here holds.
 
 use std::collections::BTreeMap;
 
@@ -69,6 +75,29 @@ pub fn drop_from_log(log: &dyn Db, hashes: &[String], pruned: &Pruned) -> Result
   Ok(())
 }
 
+// The devices whose log in a node's store starts past where a horizon's
+// cutlines leave off: a device's log may start at or before the op after
+// its cutline, and a device the cutlines do not name, at its first op.
+pub fn withheld(starts: &BTreeMap<String, u64>, cutline: &BTreeMap<String, u64>) -> Vec<String> {
+  let first_after = |device: &str| cutline.get(device).map_or(0, |seq| seq + 1);
+  starts.iter().filter(|(device, start)| **start > first_after(device)).map(|(device, _)| device.clone()).collect()
+}
+
 fn text(row: &serde_json::Value, column: &str) -> String {
   row[column].as_str().unwrap_or_default().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_log_starting_past_where_the_cutlines_leave_off_was_withheld() {
+    let cutline: BTreeMap<String, u64> = [("phone".to_string(), 4)].into();
+    let cases = [("at its cutline op", "phone", 4, false), ("right after it", "phone", 5, false), ("before it, not yet pruned", "phone", 0, false), ("past the op after it", "phone", 6, true), ("a device the cutlines do not name, from its first op", "tablet", 0, false), ("one the cutlines do not name, past its first op", "tablet", 1, true)];
+    for (why, device, start, withholds) in cases {
+      let starts: BTreeMap<String, u64> = [(device.to_string(), start)].into();
+      assert_eq!(withheld(&starts, &cutline) == vec![device.to_string()], withholds, "{why}");
+    }
+  }
 }

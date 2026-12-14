@@ -127,6 +127,6 @@ async fn remove_members(space: &Space<LogRow>, devices: &[VerifyingKey]) -> Resu
 }
 
 // The devices a space holds now.
-async fn members_of(space: &Space<LogRow>) -> Result<Vec<String>> {
+pub(crate) async fn members_of(space: &Space<LogRow>) -> Result<Vec<String>> {
   Ok(space.members().await.map_err(|error| internal(format!("Cannot read a space's members: {error}")))?.into_iter().map(|(member, _)| member.to_hex()).collect())
 }

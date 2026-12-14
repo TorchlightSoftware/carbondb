@@ -59,6 +59,7 @@ mod replicas;
 mod nodes;
 mod milestone;
 mod pruning;
+mod snapshots;
 mod revocations;
 mod frames;
 mod refusals;

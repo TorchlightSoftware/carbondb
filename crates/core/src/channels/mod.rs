@@ -201,6 +201,17 @@ impl Carbon {
     removed.map_or(Ok(()), |store| remove_files(store.channel.store_path(id)))
   }
 
+  // Replace this device's copy of a store of a channel with a file, as a
+  // snapshot's: the store closed, its files removed, and the file moved in
+  // its place, to open on next use.
+  pub(crate) fn replace_store(&self, channel: &Channel, id: &str, with: &std::path::Path) -> Result<()> {
+    self.open.stores.borrow_mut().remove(id);
+    self.starting_now(id, None);
+    let path = channel.store_path(id);
+    remove_files(path.clone())?;
+    std::fs::rename(with, &path).map_err(|error| bad_request(format!("Cannot move {} to {}: {error}", with.display(), path.display())))
+  }
+
   // Delete this device's copy of a channel: its log and every store of it
   // removed, and its p2panda space no longer followed.
   pub(crate) fn forget_channel(&self, id: &str) -> Result<()> {

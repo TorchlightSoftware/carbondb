@@ -238,8 +238,9 @@ fn write_origin(context: &dyn HandlerContext, origin: Origin) -> Result<Value> {
   Ok(json!(origin))
 }
 
-fn origin(db: &dyn Db) -> Result<Origin> {
-  let row = db.get("SELECT kind, name, manage, frame_ms FROM origin", &[])?;
+// What a channel is, as its tables hold it; read by its one row's key, so it reads as of a place too.
+pub fn origin(db: &dyn Db) -> Result<Origin> {
+  let row = db.get("SELECT kind, name, manage, frame_ms FROM origin WHERE one = 1", &[])?;
   if row.is_null() {
     return Err(not_found("This channel has no origin yet"));
   }
@@ -264,13 +265,7 @@ fn horizon_state(db: &dyn Db) -> Result<Value> {
 // the double signers its evidence shows, unless it does not hold.
 fn record_horizon(db: &dyn HandlerContext) -> Result<Value> {
   let horizon: Horizon = serde_json::from_value(db.input().clone())?;
-  let policy = horizons::policy(db)?.ok_or_else(|| conflict("This channel mints no horizons"))?;
-  let chain = horizons::chain(db)?;
-  let last = chain.last().map(|link| link.hash.clone()).unwrap_or_default();
-  let (excluded, double_signers) = horizons::left_out(db, &last)?;
-  let found = horizons::double_signers(&horizon.proposal.evidence, &signature::all_verify)?;
-  let double_signed = double_signers.into_iter().chain(found.iter().cloned()).collect();
-  let electorate = horizons::check_horizon(&horizon, &chain, &policy, &excluded, &double_signed, &signature::all_verify)?;
+  let (electorate, found) = horizons::holds_after_tables(db, &horizon, &signature::all_verify)?;
   for device in &found {
     db.run("INSERT OR IGNORE INTO double_signer (device) VALUES (?)", &[json!(device)])?;
   }

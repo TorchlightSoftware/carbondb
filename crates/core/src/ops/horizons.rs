@@ -128,7 +128,7 @@ mod tests {
   use std::collections::BTreeSet;
 
   fn horizon(as_of: u64, cutline: &[(&str, u64)]) -> Decided {
-    Decided { hash: format!("h{as_of}"), last_horizon: None, as_of, cutline: cutline.iter().map(|(device, seq)| (device.to_string(), *seq)).collect(), heads: BTreeMap::new(), managers: vec![], electorate: BTreeSet::new() }
+    Decided { hash: format!("h{as_of}"), last_horizon: None, as_of, cutline: cutline.iter().map(|(device, seq)| (device.to_string(), *seq)).collect(), heads: BTreeMap::new(), stores: BTreeMap::new(), managers: vec![], electorate: BTreeSet::new() }
   }
 
   fn op(device: Option<&str>, time: u64, seq: Option<u64>) -> LogRow {

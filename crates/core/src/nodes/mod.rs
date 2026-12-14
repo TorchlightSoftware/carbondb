@@ -11,7 +11,9 @@
 //! identities channels, by pairing (`pairing`), and leave them, or have a
 //! device revoked, by revocations (`removals`), which every device of an
 //! identity records as its list revokes a device (`revocations`). Each
-//! channel followed votes on its horizons (`horizons`, `voting`).
+//! channel followed votes on its horizons (`horizons`, `voting`), prunes
+//! the node's store behind them (`store`), and catches up from a snapshot
+//! when it holds nothing yet or stopped (`snapshots`).
 //!
 //! Every node in the process runs on one multi-threaded tokio runtime of its
 //! own (`runtime`), not on the core's thread: that thread runs SQLite,
@@ -28,6 +30,8 @@ mod members;
 pub mod pairing;
 mod publish;
 pub mod receive;
+pub(crate) mod snapshots;
+pub(crate) mod store;
 pub(crate) mod removals;
 pub(crate) mod revocations;
 pub(crate) mod spaces;
@@ -42,6 +46,7 @@ use std::sync::{Arc, OnceLock};
 
 use p2panda::network::MdnsDiscoveryMode;
 use p2panda::node::AckPolicy;
+use p2panda::spaces::SpacesConfig;
 use p2panda::{Credentials, Hash, Node, NodeBuilder};
 use p2panda_net::gossip::GossipConfig;
 use serde_json::Value;
@@ -97,6 +102,8 @@ pub(crate) struct Nodes {
   pub(crate) pairings: pairing::Pairings,
   // The voting rounds on horizons this device takes part in.
   pub(crate) votes: horizons::Votes,
+  // The snapshots this device serves, and the channels catching up from one.
+  pub(crate) snapshots: snapshots::Snapshots,
   // The channels loaded in the `ref` sync mode, whose refs and services are watched.
   loading: RefCell<std::collections::HashSet<String>>,
 }
@@ -117,6 +124,7 @@ impl Carbon {
     self.take_arrivals();
     self.take_list_arrivals();
     self.take_vote_arrivals();
+    self.take_snapshot_asks();
     self.resume_asking_devices();
     let carbon = Rc::downgrade(self);
     let deliver = Rc::new(move |listed: Result<Value>| {
@@ -219,7 +227,8 @@ impl Carbon {
       _ => return,
     };
     waiting.into_iter().for_each(|ready| ready(started.clone()));
-    if started.is_ok() {
+    if let Ok(node) = &started {
+      self.serve_snapshots(Arc::clone(node));
       self.rejoin(identity);
       self.resume_held_pairings(identity);
     }
@@ -232,11 +241,15 @@ impl Carbon {
 }
 
 // A node for an identity: its credentials and store, CarbonDB's network and
-// its gossip limit, acknowledging each op once it is logged, and the relays,
-// bootstraps and mDNS the config names.
+// its gossip limit, acknowledging each op once it is logged, keeping
+// application messages out of each space's causal graph and taking a
+// space's application log from where a peer pruned it (`store`), and the
+// relays, bootstraps and mDNS the config names.
 fn builder(credentials: Credentials, store: &std::path::Path, network: &Network) -> NodeBuilder {
   let builder = p2panda::builder()
     .credentials(credentials)
+    .spaces_config(SpacesConfig { independent_application_messages: true, ..SpacesConfig::default() })
+    .log_start(store::starts_log)
     .database_url(&format!("sqlite://{}?mode=rwc", store.display()))
     .network_id(network_id())
     .ack_policy(AckPolicy::Explicit)

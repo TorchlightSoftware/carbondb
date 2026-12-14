@@ -21,7 +21,12 @@ pub fn relay() -> (Server, String) {
 // A p2panda node on CarbonDB's network behind a relay, with no mDNS, finding
 // its peers through the bootstrap given, if any.
 pub fn relayed(relay: &str, bootstrap: Option<&p2panda::Node>) -> p2panda::Node {
-  let builder = p2panda::builder().network_id(network_id()).mdns_mode(p2panda::network::MdnsDiscoveryMode::Disabled).relay_url(relay.parse().unwrap());
+  relayed_with(relay, bootstrap, |builder| builder)
+}
+
+// The same node, its builder configured further.
+pub fn relayed_with(relay: &str, bootstrap: Option<&p2panda::Node>, configure: impl FnOnce(p2panda::NodeBuilder) -> p2panda::NodeBuilder) -> p2panda::Node {
+  let builder = configure(p2panda::builder().network_id(network_id()).mdns_mode(p2panda::network::MdnsDiscoveryMode::Disabled).relay_url(relay.parse().unwrap()));
   let builder = match bootstrap {
     Some(peer) => builder.bootstrap(peer.id(), relay.parse().unwrap()),
     None => builder,

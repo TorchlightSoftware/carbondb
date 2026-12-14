@@ -103,6 +103,12 @@ pub fn from(db: &dyn Db, pointer: &Pointer) -> Result<Vec<Recorded>> {
   run_since(db, ">=", pointer.time, pointer.device.as_deref(), &pointer.hash)
 }
 
+// The ops this device has run placed from a time on, oldest first: what
+// undoing a store back to that time takes (`crate::ops::snapshots`).
+pub fn placed_from(db: &dyn Db, time: u64) -> Result<Vec<Recorded>> {
+  run_since(db, ">", time, None, "")
+}
+
 fn run_since(db: &dyn Db, comparison: &str, time: u64, device: Option<&str>, hash: &str) -> Result<Vec<Recorded>> {
   let run = "SELECT p.hash, p.time, p.device, r.read_set, r.changeset FROM carbon_pointer p JOIN carbon_result r USING (hash)";
   let sql = format!("SELECT * FROM ({run}) WHERE (time, COALESCE(device, ''), hash) {comparison} (?, ?, ?) {ORDER}");

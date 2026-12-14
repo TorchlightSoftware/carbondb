@@ -6,17 +6,20 @@
 //! at their turn, on every replica alike, whichever arrived first. A horizon
 //! this device pruned behind that no longer holds, which an exclusion undid
 //! or which failed when it ran again, stops the channel here: what was pruned
-//! is gone, so it can only start again from a snapshot.
+//! is gone, so it starts again from a snapshot (`crate::nodes::snapshots`).
 //!
 //! Behind the last decided horizon, the channel's history is pruned here
 //! (`crate::ops::prune`) once this device holds every log to its cutlines,
 //! every op there has settled, and every store of the channel is idle; a
 //! horizon decided tries at once, and each tick of the channel's voting
-//! after (`crate::nodes::horizons`), until it can (`prune`).
+//! after (`crate::nodes::horizons`), until it can (`prune`); and so are the
+//! logs in the node's p2panda store (`crate::nodes::store`).
 
 use std::rc::Rc;
 
 use serde_json::json;
+
+use carbondb_svc_channel::horizons::Horizon;
 
 use crate::carbon::Carbon;
 use crate::channels::channel::{Channel, Kind};
@@ -72,8 +75,9 @@ impl Carbon {
   fn follow_horizons(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
     let horizons = self.horizons(channel)?;
     if let Some(undone) = self.undone_behind(channel, &horizons)? {
-      let failure = internal(format!("Horizon {undone}, which this device pruned behind, no longer holds: the channel must start again from a snapshot"));
+      let failure = internal(format!("Horizon {undone}, which this device pruned behind, no longer holds: the channel starts again from a snapshot"));
       self.stop_channel(channel, failure);
+      self.catch_up(&channel.id);
       return Ok(());
     }
     let Some(as_of) = horizons.as_of() else { return Ok(()) };
@@ -97,24 +101,40 @@ impl Carbon {
   // Prune a channel's history behind its last decided horizon, when this
   // device is ready to: it holds every log to the horizon's cutlines, every
   // op there settled here, and every store of the channel is idle.
+  // Behind it, the logs in the p2panda store of the node following the
+  // channel are pruned to each device's cutline op, and checked for a peer
+  // withholding ops, at every tick, since pruning them again prunes nothing.
   pub(crate) fn prune(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
     let horizons = self.horizons(channel)?;
     let Some(last) = horizons.decided.last() else { return Ok(()) };
+    if self.prune_behind(channel, last)? {
+      self.tend_node_logs(&channel.id, &last.cutline);
+    }
+    Ok(())
+  }
+
+  // Prune a channel's history behind a horizon, when this device is ready
+  // to; answers whether it is pruned behind it, now or before.
+  fn prune_behind(self: &Rc<Self>, channel: &Rc<Channel>, last: &carbondb_svc_channel::horizons::Decided) -> Result<bool> {
     let log = channel.log();
-    if prune::behind(log)?.is_some_and(|pruned| pruned.horizon == last.hash) || !prune::holds_to(log, &last.cutline)? {
-      return Ok(());
+    if prune::behind(log)?.is_some_and(|pruned| pruned.horizon == last.hash) {
+      return Ok(true);
+    }
+    if !prune::holds_to(log, &last.cutline)? {
+      return Ok(false);
     }
     let stores = self.stores_in(channel)?;
     if stores.iter().any(|store| store.run_state() != RunState::Idle) {
-      return Ok(());
+      return Ok(false);
     }
     let own = self.device_in(channel)?;
-    let Some(prunable) = prune::prunable(log, &last.cutline, own.as_deref())? else { return Ok(()) };
+    let Some(prunable) = prune::prunable(log, &last.cutline, own.as_deref())? else { return Ok(false) };
     let hashes: Vec<String> = prunable.into_iter().map(|(hash, _)| hash).collect();
-    let pruned = Pruned { horizon: last.hash.clone(), op: horizon_op(log, &last.hash)? };
+    let pruned = Pruned { horizon: last.hash.clone(), op: recorded_horizon(log, &last.hash)?.0 };
     self.forget_errors(channel, &hashes)?;
     log.write(|log| prune::drop_from_log(log, &hashes, &pruned))?;
-    self.prune_stores(channel, &stores, last.as_of)
+    self.prune_stores(channel, &stores, last.as_of)?;
+    Ok(true)
   }
 
   // Drop from each store the results of the ops placed before a horizon's
@@ -151,15 +171,18 @@ impl Carbon {
   }
 }
 
-// The op that recorded a decided horizon, found by its proposal's hash
-// among those that applied: another minting the same one fails.
-fn horizon_op(log: &dyn crate::Db, horizon: &str) -> Result<String> {
+// The op that recorded a decided horizon, and the horizon as it recorded
+// it, with its endorsements: found by its proposal's hash among the ops that
+// applied, since another minting the same one fails.
+pub(crate) fn recorded_horizon(log: &dyn crate::Db, horizon: &str) -> Result<(String, Horizon)> {
   let rows = log.all("SELECT hash, input FROM carbon_oplog JOIN carbon_outcome USING (hash) WHERE key = ? AND outcome = 'applied'", &[json!(HORIZON)])?;
   for row in rows {
     let input: serde_json::Value = serde_json::from_str(row["input"].as_str().unwrap_or("null"))?;
     // An op that recorded no horizon has an input that is none.
-    if serde_json::from_value::<carbondb_svc_channel::horizons::Horizon>(input).is_ok_and(|recorded| recorded.proposal.hash() == horizon) {
-      return Ok(row["hash"].as_str().unwrap_or_default().to_string());
+    if let Ok(recorded) = serde_json::from_value::<Horizon>(input)
+      && recorded.proposal.hash() == horizon
+    {
+      return Ok((row["hash"].as_str().unwrap_or_default().to_string(), recorded));
     }
   }
   Err(internal(format!("Horizon {horizon} is decided, but no op in the log records it")))

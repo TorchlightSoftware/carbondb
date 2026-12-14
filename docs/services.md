@@ -149,10 +149,13 @@ A channel's devices agree, every interval, on a horizon: a line behind which eve
 | `vote_period_ms` | 7 days | How far back from the last horizon the horizons counted for the electorate reach |
 | `vote_min_intervals` | 1 | In how many of those horizons a device's log must have grown for it to vote |
 | `vote_min_writers` | 3 | How many such devices there must be before the managers' devices vote instead |
+| `verify_min` | 3 | How many identities must agree on a horizon before a device catching up takes its snapshot, or every member identity it can hear from when there are fewer. A value below the default counts as the default |
 
 An op made before a horizon's `as_of` that its device's log holds past the horizon's cutline is refused, `410 BEHIND_HORIZON`, by the core, on every replica, whichever arrived first; it was written offline past the window. It never changes back. Only the device that made it lists it in `[@error]`, for its app to drop or re-issue.
 
-Not built: catching up from a snapshot; pruning p2panda's own store of the ops behind a horizon; telling the managers when no horizon can be minted; naming an always-on device as the initiator.
+A device joining the channel, or one whose pruned history a late op undid, catches up from a snapshot of the stores at a horizon its peers hold, rather than replaying from the origin ([architecture.md](architecture.md#horizons)).
+
+Not built: telling the managers when no horizon can be minted; naming an always-on device as the initiator.
 
 ## Not yet defined
 

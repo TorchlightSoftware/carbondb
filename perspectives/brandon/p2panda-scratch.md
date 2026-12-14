@@ -2060,4 +2060,78 @@ Ok, implement this.  Thank you Claude.
 
 ---
 
+    Can I change our p2panda fork to expose the node's store and network endpoint
+
+My vote at this point is we should maintain our own fork of p2panda where we incorporate all of our changes proactively.  Who knows on what timeline they will accept our changes, if ever.  We haven't even gotten a response on anything we've posted.
+
+We should still submit the pull requests and rebase over main when a new version is released, but maintaining our own fork gives us control and we don't have to wait for upstream fixes.
+
+    Should a snapshot travel over our own protocol
+
+Why are you asking me about that?  It's not on critical path.
+
+    ┌───────────────────────┬─────────────────┐
+    │        setting        │     default     │
+    ├───────────────────────┼─────────────────┤
+    │ distance (the window) │ 48 h, as agreed │
+    ├───────────────────────┼─────────────────┤
+    │ interval              │ 1 h             │
+    ├───────────────────────┼─────────────────┤
+    │ lookback              │ 7 days          │
+    ├───────────────────────┼─────────────────┤
+    │ min_ops               │ 1000            │
+    ├───────────────────────┼─────────────────┤
+    │ min_writers           │ 3               │
+    └───────────────────────┴─────────────────┘
+
+That looks fine mostly.  But what does lookback mean?
+
+---
+
+    The lookback decides who gets to vote: the devices that wrote anything in the last few horizons
+
+Call it "max_vote".  You can measure it in time, modulus horizon interval.  This also means that while other ops can get pruned, the horizon ops should stick around for at least the "elligible" window.
+
+    We already agreed to start at 12 horizons with a 2-hour interval, about one day
+
+Yes.  I wasn't going to bother correcting you, but thanks for realizing this.
+
+    A 7-day lookback would keep a week of absent devices in the vote, and horizons would stall far more often.
+
+Not necessarilly.  It depends entirely on the channel and the normal usage behavior.  I think 7 days makes more sense as a default to be honest... that captures whatever the weekly activity cycle is.
+
+    ┌───────────────────────┬─────────────────┐
+    │        setting        │     default     │
+    ├───────────────────────┼─────────────────┤
+    │ distance (the window) │ 48 h, as agreed │ > cutline
+    ├───────────────────────┼─────────────────┤
+    │ interval              │ 1 h             │
+    ├───────────────────────┼─────────────────┤
+    │ lookback              │ 7 days          │ > vote_period
+    ├───────────────────────┼─────────────────┤
+    │ min_ops               │ 1000            │
+    ├───────────────────────┼─────────────────┤
+    │ min_writers           │ 3               │
+    └───────────────────────┴─────────────────┘
+
+A busy channel with lots of churn could also set "vote_intervals: 3" to signify that an author must participate in at least 3 intervals during the period in order to be considered.
+
+What do you think of these names?
+
+---
+
+    I'd name it min_vote_intervals to match the others
+
+No.  Call it vote_min_intervals.
+
+And should it be vote_min_writers?
+
+I'm trying to group the voting related settings with a prefix so they are clear.
+
+    Horizon records outlive pruning, but in a table, not as ops
+
+Ok, does that at all interfere with our eventual consistency gaurantee?  Does it maintain for new nodes joining the channel?  Do we now require snapshot sending to be implemented in order to maintain consistency?  I'd rather not introduce that dependency if we can avoid it... Just from a clean ties standpoint I think it would be nice to know that snapshots are decoupled from the oplog behavior, not intertwined.
+
+---
+
 

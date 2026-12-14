@@ -151,7 +151,7 @@ fn a_lone_device_mints_the_horizon_due_and_prunes_behind_it() {
   timers.pass(std::time::Duration::from_millis(500));
   until(|| founding.borrow().is_some());
   let alice: crate::Identity = serde_json::from_value(founding.borrow_mut().take().unwrap().unwrap()).unwrap();
-  let policy = json!({"window_ms": 1500, "interval_ms": 400, "min_ops": 1, "vote_period_ms": 60000, "vote_min_intervals": 1, "vote_min_writers": 3});
+  let policy = json!({"window_ms": 1500, "interval_ms": 400, "min_ops": 1, "vote_period_ms": 60000, "vote_min_intervals": 1, "vote_min_writers": 3, "verify_min": 3});
   on(&carbon, &alice.personal, &alice, "PUT [channel]/horizons", policy).unwrap();
   on(&carbon, &alice.personal, &alice, "POST [notes]/run", json!({"do": [{"insert": "before"}]})).unwrap();
   std::thread::sleep(std::time::Duration::from_millis(1600));
@@ -197,7 +197,7 @@ fn two_devices_vote_on_a_horizon_over_their_channels_topic_and_each_prunes_behin
   on_awaited(&phone, &alice.channel, &alice, "POST [identity]/welcome", json!({"code": shown["code"], "name": "Laptop", "tags": []})).unwrap();
   let on_laptop = crate::Identity { device: shown["device"].as_str().unwrap().to_string(), ..alice.clone() };
   until_within(NETWORK, || laptop.channel(&alice.personal).is_ok_and(|channel| laptop.store(&channel.id).is_ok_and(|store| store.service().is_some())));
-  let policy = json!({"window_ms": 1500, "interval_ms": 400, "min_ops": 1, "vote_period_ms": 60000, "vote_min_intervals": 1, "vote_min_writers": 2});
+  let policy = json!({"window_ms": 1500, "interval_ms": 400, "min_ops": 1, "vote_period_ms": 60000, "vote_min_intervals": 1, "vote_min_writers": 2, "verify_min": 3});
   on(&phone, &alice.personal, &alice, "PUT [channel]/horizons", policy).unwrap();
   write(&phone, &alice.personal, &alice, "phone 1");
   until_within(NETWORK, || laptop.read_tables(&alice.personal, |db| Ok(carbondb_svc_channel::horizons::policy(db)?.is_some())).unwrap_or(false));

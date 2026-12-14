@@ -58,10 +58,10 @@ The words CarbonDB's code, docs and plans use, each with one meaning. A term mar
 
 ## Horizons
 
-Built but for snapshots and pruning p2panda's own store ([architecture.md](architecture.md#horizons), [horizons](../stories/horizons.md)).
+Built ([architecture.md](architecture.md#horizons)); what is not, in [horizons](../stories/horizons.md).
 
 - **Horizon**: an op in a channel, endorsed by a majority of its electorate, behind which every outcome is final and history may be pruned. Named by the hash of its proposal.
-- **Horizon policy**: a channel's settings for horizons, set at its origin, on by default, changed by a manager: `window_ms`, `interval_ms`, `min_ops`, `vote_period_ms`, `vote_min_intervals`, `vote_min_writers` ([services.md](services.md#horizons)).
+- **Horizon policy**: a channel's settings for horizons, set at its origin, on by default, changed by a manager: `window_ms`, `interval_ms`, `min_ops`, `vote_period_ms`, `vote_min_intervals`, `vote_min_writers`, `verify_min` ([services.md](services.md#horizons)).
 - **Window**: how far back ops stay live, 48 hours by default; a horizon's `as_of` is now less the window.
 - **Chain**: the horizons a channel decided, each naming the one before it, starting at the origin, its first link.
 - **Proposal**: what a horizon covers, fixed before anyone votes: the last horizon, `as_of`, the cutline, the heads, each replicated store's cell hash, the managers, and evidence of double signing.
@@ -75,5 +75,5 @@ Built but for snapshots and pruning p2panda's own store ([architecture.md](archi
 - **Double signer**: a device found endorsing two proposals after one horizon; its two signatures are evidence a later horizon carries, and it votes no more.
 - **Exclusion**: an op, signed by two thirds of the managers, taking devices out of a horizon's electorate when a majority never returns.
 - **Prune**: dropping history behind a decided horizon: op log rows, changesets, and the indexes of what each op wrote and read. Tables stay. Each device keeps only its own ops that did not apply.
-- **Snapshot**: a store's state at a horizon, from which a device catches up instead of replaying from the origin. Not built.
+- **Snapshot**: a channel's replicated stores as they stood at a horizon's `as_of`, built by a device that holds them on request, from which a device catches up instead of replaying from the origin; kept only when each store's cell hash is the one the horizon's endorsers signed.
 - **Cell hash**: a store's 32-byte multiset hash of every cell its tables hold (table, key, column, value), kept as each op's change to it, so its value at any place, a horizon's cutline included, is read off the results. Built ([architecture.md](architecture.md#each-stores-cell-hash)).

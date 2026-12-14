@@ -16,7 +16,7 @@ Each caveat below is a case where a channel's horizons stall, stop the channel, 
 ## A horizon can stop holding after a device pruned behind it
 
 - **When:** an exclusion, or a policy change, placed before a horizon in the shared order arrives after the horizon was decided and a device pruned behind it. `[channel]` reads both as they stood at the horizon's place, so running the horizon op again can fail.
-- **Cost:** that device stops the channel (503) until it can start again from a snapshot, which is not built.
+- **Cost:** that device stops the channel (503) until it starts again from a snapshot, a transfer of every replicated store.
 - **Approaches:** read exclusions and the vote settings from the chain alone, fixed when the predecessor was decided, so nothing placed late can change a decided horizon; or refuse exclusion and policy ops placed before the last horizon, like any other late op.
 - **Test:** scripted delivery orders in which the exclusion or policy change arrives after the horizon, each ending in the same chain and no stopped channel.
 
@@ -26,12 +26,6 @@ Each caveat below is a case where a channel's horizons stall, stop the channel, 
 - **Cost:** two thirds of the managers may be out of reach, so a stalled channel stays stalled.
 - **Approaches:** have each proposal list the managers' devices too (from their lists, as membership already does); or take a signer's identity from the device's own ops.
 - **Test:** a manager whose devices never wrote helps sign an exclusion that holds.
-
-## p2panda's store must not be pruned before snapshots
-
-- **Why:** a device joining today catches up because p2panda still holds every op from the origin and the horizons refuse the same ops on it. Prune p2panda's store first, and a new device can neither replay from the origin nor load a snapshot.
-- **What to do:** build snapshots before pruning p2panda's store ([horizons](../horizons.md)).
-- **Test:** a device joins a channel whose peers have pruned both stores, and ends with the same tables and cell hashes.
 
 ## The gossip limit is a constant of the network
 

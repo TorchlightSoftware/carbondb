@@ -60,11 +60,15 @@ pub struct Policy {
   pub vote_min_intervals: u64,
   // How many voters there must be before the managers' devices vote instead.
   pub vote_min_writers: u64,
+  // How many identities, by their devices' answers, must agree on a horizon
+  // before a device catching up trusts it, capped at the member identities
+  // it could hear from.
+  pub verify_min: u64,
 }
 
 impl Default for Policy {
   fn default() -> Policy {
-    Policy { window_ms: 48 * HOUR_MS, interval_ms: HOUR_MS, min_ops: 1000, vote_period_ms: 7 * 24 * HOUR_MS, vote_min_intervals: 1, vote_min_writers: 3 }
+    Policy { window_ms: 48 * HOUR_MS, interval_ms: HOUR_MS, min_ops: 1000, vote_period_ms: 7 * 24 * HOUR_MS, vote_min_intervals: 1, vote_min_writers: 3, verify_min: 3 }
   }
 }
 
@@ -72,7 +76,7 @@ impl Policy {
   // A policy a channel may set: every setting above zero, and horizons
   // proposed more often than the window they keep.
   pub fn checked(self) -> Result<Policy> {
-    let settings = [self.window_ms, self.interval_ms, self.min_ops, self.vote_period_ms, self.vote_min_intervals, self.vote_min_writers];
+    let settings = [self.window_ms, self.interval_ms, self.min_ops, self.vote_period_ms, self.vote_min_intervals, self.vote_min_writers, self.verify_min];
     if settings.contains(&0) {
       return Err(bad_request("Every horizon setting is above zero"));
     }
@@ -156,13 +160,14 @@ pub struct Decided {
   pub as_of: u64,
   pub cutline: BTreeMap<String, u64>,
   pub heads: BTreeMap<String, Head>,
+  pub stores: BTreeMap<String, String>,
   pub managers: Vec<String>,
   pub electorate: BTreeSet<String>,
 }
 
 // The links of the chain that hold, from the origin on.
 pub fn chain(db: &dyn Db) -> Result<Vec<Decided>> {
-  let rows = db.all("SELECT hash, last_horizon, as_of, cutline, heads, managers, electorate FROM horizon WHERE holds = 1", &[])?;
+  let rows = db.all("SELECT hash, last_horizon, as_of, cutline, heads, stores, managers, electorate FROM horizon WHERE holds = 1", &[])?;
   let mut after: BTreeMap<Option<String>, Decided> = BTreeMap::new();
   for row in rows {
     let parsed = |column: &str| serde_json::from_str::<serde_json::Value>(row[column].as_str().unwrap_or("null"));
@@ -172,6 +177,7 @@ pub fn chain(db: &dyn Db) -> Result<Vec<Decided>> {
       as_of: row["as_of"].as_u64().unwrap_or_default(),
       cutline: serde_json::from_value(parsed("cutline")?)?,
       heads: serde_json::from_value(parsed("heads")?)?,
+      stores: serde_json::from_value(parsed("stores")?)?,
       managers: serde_json::from_value(parsed("managers")?)?,
       electorate: serde_json::from_value(parsed("electorate")?)?,
     };
@@ -186,7 +192,7 @@ pub fn chain(db: &dyn Db) -> Result<Vec<Decided>> {
 
 // The channel's horizon policy, none when it mints no horizons.
 pub fn policy(db: &dyn Db) -> Result<Option<Policy>> {
-  let row = db.get("SELECT horizons FROM origin", &[])?;
+  let row = db.get("SELECT horizons FROM origin WHERE one = 1", &[])?;
   Ok(row["horizons"].as_str().map(serde_json::from_str).transpose()?)
 }
 
@@ -273,6 +279,19 @@ pub fn check_horizon(horizon: &Horizon, chain: &[Decided], policy: &Policy, excl
   Ok(electorate)
 }
 
+// Whether a horizon holds after the chain `[channel]`'s tables keep, as
+// recording it checks: answers its electorate, and the double signers its
+// evidence shows.
+pub fn holds_after_tables(db: &dyn Db, horizon: &Horizon, verify: &CheckBatch) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
+  let policy = policy(db)?.ok_or_else(|| conflict("This channel mints no horizons"))?;
+  let chain = chain(db)?;
+  let last = chain.last().map(|link| link.hash.clone()).unwrap_or_default();
+  let (excluded, known) = left_out(db, &last)?;
+  let found = double_signers(&horizon.proposal.evidence, verify)?;
+  let double_signed = known.into_iter().chain(found.iter().cloned()).collect();
+  Ok((check_horizon(horizon, &chain, &policy, &excluded, &double_signed, verify)?, found))
+}
+
 // Whether an exclusion holds: two thirds of the named horizon's managers
 // signed it, each through a device the chain's heads show as theirs.
 pub fn check_exclusion(exclusion: &Exclusion, chain: &[Decided], verify: &CheckBatch) -> Result<()> {
@@ -309,6 +328,7 @@ mod tests {
       as_of,
       cutline: BTreeMap::new(),
       heads: heads.iter().map(|(device, identity, seq)| (device.to_string(), Head { identity: identity.to_string(), seq: *seq })).collect(),
+      stores: BTreeMap::new(),
       managers: managers.iter().map(|manager| manager.to_string()).collect(),
       electorate: BTreeSet::new(),
     }
@@ -432,5 +452,6 @@ mod tests {
     assert!(Policy::default().checked().is_ok());
     assert!(Policy { min_ops: 0, ..Policy::default() }.checked().is_err());
     assert!(Policy { interval_ms: 48 * HOUR_MS, ..Policy::default() }.checked().is_err());
+    assert!(Policy { verify_min: 0, ..Policy::default() }.checked().is_err());
   }
 }

@@ -231,6 +231,7 @@ impl Carbon {
     self.converge_members(space);
     self.revoke_as_listed(space);
     self.vote_on_horizons(space);
+    self.catch_up_if_new(space);
   }
 
   // Stop following a space's p2panda space, as when the `[@carbon]` op that
