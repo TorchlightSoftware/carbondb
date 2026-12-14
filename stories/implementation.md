@@ -133,7 +133,7 @@ The steps for each op:
 2. It hands the call to the service's entry point and waits for it to settle. Handlers may be async.
 3. Database calls from the handler are synchronous and run inside the open transaction.
 4. When the entry point settles it with a value, the core records the op's result and its effects, and commits, taking the session's changeset, which it keeps with the result. When it settles with an error, or its deadline passes first, the core rolls back and records the op's result as refused, with its error, and its effects.
-5. The core keeps every watch: a GET, the tables it read, and when it must run again after a commit that changed one of them, or after its service stops or resumes. A write from the app is answered once the watches its commit owes a run have run again: those that read a table it wrote, and those in flight when it landed, which are judged when they answer. A GET from the app answers at once. The runtime only registers watches and hands each answer to the app, and apps get no separate event API.
+5. The core keeps every watch: a GET, the tables it read, and when it must run again after a commit that changed one of them, or after its service stops or resumes. A write from the app is answered once the watches its commit owes a run have run again: those that read a table it wrote, in their own service or another they read through `callsync`, and those in flight in its channel when it landed, which are judged when they answer. A GET from the app answers at once. The runtime only registers watches and hands each answer to the app, and apps get no separate event API.
 
 Quotas and refusals:
 

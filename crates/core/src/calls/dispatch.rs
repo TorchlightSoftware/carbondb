@@ -74,7 +74,7 @@ use crate::services::error::{By, Noted};
 use crate::channels::service::{CaughtUp, RunState, ServiceStore};
 use crate::store::{Store, tables_read};
 use crate::store::changeset::tables;
-use crate::calls::watch::WatchId;
+use crate::calls::watch::{StoreTable, WatchId};
 use crate::ops::pointers::Pointer;
 use crate::ops::reads::{self, Reading};
 use crate::store::changeset::Row;
@@ -82,13 +82,15 @@ use crate::ops::{oplog, pointers, results};
 use crate::channels::{cause_failed, pointer_to};
 use crate::{Actor, Call, Routing, HandlerContext, Op};
 
-// What a call settled with; the tables it read or wrote, for watch; and the
-// watches its commit owes a run, which a call from the app waits for. A GET
-// commits nothing, so it owes none.
+// What a call settled with; the tables it read or wrote in its own store,
+// and those a GET read in other services through `callsync`, for watch; and
+// the watches its commit owes a run, which a call from the app waits for. A
+// GET commits nothing, so it owes none.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Settled {
   pub value: Value,
   pub tables: Vec<String>,
+  pub callsync_reads: Vec<StoreTable>,
   pub watches: Vec<WatchId>,
 }
 
@@ -293,7 +295,7 @@ impl Carbon {
     });
     let reading = Reading { place: place_of(&op), store: space.id.clone() };
     let account = account_for(space, &call);
-    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: Some(reading) };
+    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: Some(reading), callsync_reads: Rc::default() };
     Some(ServiceCall::new(space, actor(&op), call, op.input.clone(), Conn::Writer(op), run, settle))
   }
 
@@ -529,14 +531,15 @@ impl Carbon {
     };
     let live = Rc::new(Cell::new(true));
     let effects = Rc::new(RefCell::new(EffectLog::of(None)));
-    let (carbon, here, snapshot, ended) = (Rc::clone(self), Rc::clone(space), Rc::clone(&reader), Rc::clone(&live));
+    let callsync_reads: Rc<RefCell<Vec<StoreTable>>> = Rc::default();
+    let (carbon, here, snapshot, ended, elsewhere) = (Rc::clone(self), Rc::clone(space), Rc::clone(&reader), Rc::clone(&live), Rc::clone(&callsync_reads));
     let settle: Settle = Box::new(move |result, _calls, _| {
       ended.set(false);
       let tables = snapshot.end().map(|reads| tables_read(&reads));
-      carbon.answer_read(&here, reply, result.and_then(|value| Ok(Settled { value, tables: tables?, watches: vec![] })));
+      carbon.answer_read(&here, reply, result.and_then(|value| Ok(Settled { value, tables: tables?, callsync_reads: elsewhere.take(), watches: vec![] })));
     });
     let account = account_for(space, &call);
-    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: None };
+    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: None, callsync_reads };
     self.start(ServiceCall::new(space, actor, call, input, Conn::Reader(reader), run, settle), deadline);
   }
 
@@ -785,7 +788,7 @@ impl Carbon {
           }
         };
         store.end_write(true)?;
-        Ok((Ok(Settled { value, tables: ran.sets.written().into_iter().collect(), watches: vec![] }), kept))
+        Ok((Ok(Settled { value, tables: ran.sets.written().into_iter().collect(), callsync_reads: vec![], watches: vec![] }), kept))
       }
       // Rolled back first, so the op's own store is free should `[@error]` be it.
       Err(failure) => {

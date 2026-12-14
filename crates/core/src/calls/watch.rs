@@ -3,11 +3,19 @@
 //! a space's RunState. The core keeps both; a runtime only registers them and
 //! hands each answer to the app.
 //!
+//! A GET reads its own store, and through `callsync` other services in its
+//! channel, which may read others in turn: its read set holds each table it
+//! read with the store it is in, as the service that read it reports it, so a
+//! commit to any of them runs it again, and the GET's service never sees
+//! another's tables. Each service names its own tables, so `note` in one
+//! store is not `note` in another.
+//!
 //! A run's snapshot is taken when it starts, but its read set is known only
 //! when it answers, so a commit landing in between cannot be judged on
-//! arrival. While a run is in flight, the tables such commits wrote are kept,
-//! and judged against the fresh read set when the run answers. The rule, then:
-//! a watch runs again exactly when a commit after its last run started wrote a
+//! arrival. While a run is in flight, the tables such commits wrote anywhere
+//! in its channel, the furthest its `callsync` reads reach, are kept, and
+//! judged against the fresh read set when the run answers. The rule, then: a
+//! watch runs again exactly when a commit after its last run started wrote a
 //! table that run read.
 //!
 //! Stopping or resuming a space changes what every GET answers, so every
@@ -43,14 +51,17 @@ pub type RunStateListener = Rc<dyn Fn(&RunState)>;
 // A call from the app waiting for the watches its commit owes a run.
 type Waiting = Box<dyn FnOnce()>;
 
+// A table in a service's store: the store's id, and the table's name there.
+pub type StoreTable = (String, String);
+
 // When a watch must run again, as data: `read`, the read set of its last
 // answer; `stale`, whether it must run again; and `in_flight`, the tables
 // written since the running run's snapshot, or none when no run is in flight.
 #[derive(Debug, Clone, PartialEq)]
 struct Reads {
-  read: BTreeSet<String>,
+  read: BTreeSet<StoreTable>,
   stale: bool,
-  in_flight: Option<BTreeSet<String>>,
+  in_flight: Option<BTreeSet<StoreTable>>,
 }
 
 impl Reads {
@@ -65,7 +76,7 @@ impl Reads {
   }
 
   // A commit wrote these tables.
-  fn committed(&self, tables: &[String]) -> Reads {
+  fn committed(&self, tables: &[StoreTable]) -> Reads {
     match &self.in_flight {
       Some(in_flight) => Reads { in_flight: Some(in_flight.iter().chain(tables).cloned().collect()), ..self.clone() },
       None => Reads { stale: self.stale || meets(&self.read, tables.iter()), ..self.clone() },
@@ -74,7 +85,7 @@ impl Reads {
 
   // The run in flight finished, with the tables it read; a failed GET reports
   // none, and the last read set stands.
-  fn finished(&self, tables: Option<&[String]>) -> Reads {
+  fn finished(&self, tables: Option<&[StoreTable]>) -> Reads {
     let read = tables.map_or_else(|| self.read.clone(), |tables| tables.iter().cloned().collect());
     let stale = self.stale || meets(&read, self.in_flight.iter().flatten());
     Reads { read, stale, in_flight: None }
@@ -97,13 +108,14 @@ impl Reads {
   }
 }
 
-fn meets<'a>(read: &BTreeSet<String>, mut tables: impl Iterator<Item = &'a String>) -> bool {
+fn meets<'a>(read: &BTreeSet<StoreTable>, mut tables: impl Iterator<Item = &'a StoreTable>) -> bool {
   tables.any(|table| read.contains(table))
 }
 
-// One watch: who reads what in which space, and where its runs stand.
+// One watch: who reads what in which space, of which channel, and where its runs stand.
 struct Watch {
   space: String,
+  channel: String,
   actor: Actor,
   call: Call,
   deliver: Delivery,
@@ -136,7 +148,15 @@ impl Watches {
   }
 
   fn on(&self, space: &str) -> Vec<(WatchId, Rc<Watch>)> {
-    self.gets.borrow().iter().filter(|(_, watch)| watch.space == space).map(|(id, watch)| (*id, Rc::clone(watch))).collect()
+    self.matching(|watch| watch.space == space)
+  }
+
+  fn in_channel(&self, channel: &str) -> Vec<(WatchId, Rc<Watch>)> {
+    self.matching(|watch| watch.channel == channel)
+  }
+
+  fn matching(&self, keep: impl Fn(&Watch) -> bool) -> Vec<(WatchId, Rc<Watch>)> {
+    self.gets.borrow().iter().filter(|(_, watch)| keep(watch)).map(|(id, watch)| (*id, Rc::clone(watch))).collect()
   }
 
   fn listening(&self, space: &str) -> Vec<RunStateListener> {
@@ -164,8 +184,10 @@ impl Carbon {
   // to `deliver`. The id stops it.
   pub fn watch(self: &Rc<Self>, space: &str, identity: Option<&str>, key: &str, deliver: Delivery) -> Result<WatchId> {
     let call = Call::from_key(key)?;
+    let store = self.service_space(space, &call)?;
     let watch = Rc::new(Watch {
-      space: self.service_space(space, &call)?.id.clone(),
+      space: store.id.clone(),
+      channel: store.channel.id.clone(),
       actor: self.actor(identity)?,
       call,
       deliver,
@@ -203,13 +225,13 @@ impl Carbon {
     self.watches.waiting.borrow_mut().push((watches, answer));
   }
 
-  // A commit to a space wrote these tables: each watch that read one runs
-  // again, and when the space syncs, what it applied of this device's is
-  // published, a channel whose members changed matches its p2panda space to them, and the
-  // messages held are offered again (`crate::nodes`). Returns the watches it
-  // owes a run.
+  // A commit to a space wrote these tables: each watch in its channel that
+  // read one runs again, and when the space syncs, what it applied of this
+  // device's is published, a channel whose members changed matches its
+  // p2panda space to them, and the messages held are offered again
+  // (`crate::nodes`). Returns the watches it owes a run.
   pub(crate) fn committed(self: &Rc<Self>, space: &str, tables: &[String]) -> Vec<WatchId> {
-    if let Some(store) = self.opened(space) {
+    let channel = self.opened(space).map(|store| {
       self.publish(&store.channel.id);
       if store.channel.id == space && tables.iter().any(|table| table == "member") {
         self.converge_members(space);
@@ -217,13 +239,15 @@ impl Carbon {
       if store.channel.id == space && tables.iter().any(|table| table == "horizon") {
         self.horizons_changed(&store.channel);
       }
-    }
+      store.channel.id.clone()
+    });
     self.offer_all_held();
-    let watches = self.watches.on(space);
+    let written: Vec<StoreTable> = tables.iter().map(|table| (space.to_string(), table.clone())).collect();
+    let watches = channel.map(|channel| self.watches.in_channel(&channel)).unwrap_or_default();
     let owed = watches
       .iter()
       .filter_map(|(id, watch)| {
-        watch.reads.replace_with(|reads| reads.committed(tables));
+        watch.reads.replace_with(|reads| reads.committed(&written));
         watch.reads.borrow().owed().then_some(*id)
       })
       .collect();
@@ -284,7 +308,8 @@ impl Carbon {
     if watch.stopped.get() {
       return self.settle();
     }
-    watch.reads.replace_with(|reads| reads.finished(settled.as_ref().ok().map(|settled| settled.tables.as_slice())));
+    let read = settled.as_ref().ok().map(|settled| read_set(&watch.space, settled));
+    watch.reads.replace_with(|reads| reads.finished(read.as_deref()));
     (watch.deliver)(settled.map(|settled| settled.value));
     self.rerun(watch);
   }
@@ -297,6 +322,13 @@ impl Carbon {
   }
 }
 
+// What a GET on a space read: the tables of its own store, and those it read
+// in others through `callsync`.
+fn read_set(space: &str, settled: &Settled) -> Vec<StoreTable> {
+  let own = settled.tables.iter().map(|table| (space.to_string(), table.clone()));
+  own.chain(settled.callsync_reads.iter().cloned()).collect()
+}
+
 fn is_stopped(state: &RunState) -> bool {
   matches!(state, RunState::Stopped { .. })
 }
@@ -305,8 +337,9 @@ fn is_stopped(state: &RunState) -> bool {
 mod tests {
   use super::*;
 
-  const WRITES: [&[&str]; 3] = [&["note"], &["tag"], &["note", "tag"]];
-  const READ_SETS: [&[&str]; 4] = [&[], &["note"], &["tag"], &["note", "tag"]];
+  // Tables as `store/table`: `[notes]`'s, and `[jots]`'s, whose `note` is another table.
+  const WRITES: [&[&str]; 4] = [&["notes/note"], &["notes/tag"], &["notes/note", "notes/tag"], &["jots/note"]];
+  const READ_SETS: [&[&str]; 5] = [&[], &["notes/note"], &["notes/tag"], &["notes/note", "notes/tag"], &["notes/tag", "jots/note"]];
 
   #[derive(Clone, Copy, Debug, PartialEq)]
   enum Slot {
@@ -317,8 +350,8 @@ mod tests {
 
   type Commit = (&'static [&'static str], Slot);
 
-  fn tables(names: &[&str]) -> Vec<String> {
-    names.iter().map(|name| name.to_string()).collect()
+  fn tables(names: &[&str]) -> Vec<StoreTable> {
+    names.iter().map(|name| name.split_once('/').map(|(store, table)| (store.to_string(), table.to_string())).unwrap()).collect()
   }
 
   // Every list of up to `n` commits, each with the tables it wrote and when it landed.
@@ -369,7 +402,7 @@ mod tests {
         }
       }
     }
-    assert_eq!(cases, 16 * (1 + 9 + 81 + 729));
+    assert_eq!(cases, 25 * (1 + 12 + 144 + 1728));
   }
 
   // What each watch on the personal channel has been handed, by its GET.
@@ -411,9 +444,10 @@ mod tests {
       carbon.watch(&identity.personal, acting, key, Rc::new(move |answer: Result<Value>| into.borrow_mut().push(answer.map_err(|error| error.status)))).unwrap()
     };
     let insert = |text: &str| json!({"do": [{"insert": text}]});
-    let (texts, _refs) = (watching("GET [notes]/texts"), watching("GET [channel]/refs"));
+    let (texts, refs) = (watching("GET [notes]/texts"), watching("GET [channel]/refs"));
     let post = |text: &str| call_now(&carbon, &personal, &actor(&identity), "POST [notes]/run", insert(text)).unwrap();
-    assert_eq!(post("a").watches, [texts], "only the watch that read what it wrote");
+    assert_eq!(post("a").watches, [texts, refs], "a first run still in flight anywhere in the channel may read what it wrote through `callsync`");
+    assert_eq!(post("c").watches, [texts], "once each has answered, only the watch that read what it wrote");
     assert_eq!(call_now(&carbon, &personal, &actor(&identity), "GET [notes]/texts", Value::Null).unwrap().watches, Vec::<WatchId>::new());
 
     hung();
@@ -421,7 +455,7 @@ mod tests {
     let write = later(|answer| carbon.call(space, acting, "POST [notes]/run", insert("b"), answer));
     let read = later(|answer| carbon.call(space, acting, "GET [notes]/texts", Value::Null, answer));
     assert!(write.borrow().is_none(), "a write waits for a watch in flight, judged only when it answers");
-    assert_eq!(read.borrow_mut().take().unwrap().unwrap(), json!(["a", "b"]), "a GET answers at once");
+    assert_eq!(read.borrow_mut().take().unwrap().unwrap(), json!(["a", "b", "c"]), "a GET answers at once");
     assert!(timers.delays().is_empty(), "a watch's GET has no deadline: its quota bounds a component's");
     let [watched] = hung().try_into().ok().unwrap();
     watched.settle(Ok(json!("late"))).unwrap();
@@ -448,9 +482,9 @@ mod tests {
   #[test]
   fn runs_first_keeps_its_read_set_when_a_run_fails_and_runs_again_once_outdated() {
     assert!(Reads::unseen().stale);
-    let read = Reads::unseen().started().finished(Some(&tables(&["note"])));
-    let failed = read.started().committed(&tables(&["note"])).finished(None);
-    assert_eq!((failed.read, failed.stale), (BTreeSet::from(["note".to_string()]), true));
+    let read = Reads::unseen().started().finished(Some(&tables(&["notes/note"])));
+    let failed = read.started().committed(&tables(&["notes/note"])).finished(None);
+    assert_eq!((failed.read, failed.stale), (tables(&["notes/note"]).into_iter().collect(), true));
     assert!(Reads::unseen().started().finished(Some(&[])).outdated().stale);
   }
 }

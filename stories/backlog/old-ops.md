@@ -85,7 +85,7 @@ Yjs, Automerge, Holochain and Freenet never refuse an old update and keep foreve
 
 ### Horizons
 
-- **Holding each op once.** Every op is held twice, in p2panda's store and in the channel's op log. Backing p2panda's store with the op log needs p2panda changed first: its node is built on its own SQLite store, not on its store traits, so it takes no store of CarbonDB's. Whether that change is worth making, and whether one node's store, spanning every channel of its identity and holding p2panda's own space messages, can be routed to each channel's file is open.
+- **Holding each op once.** Every op is held twice, in p2panda's store and in the channel's op log: [each op held once](op-held-once.md).
 
 ### Versions and reporting
 

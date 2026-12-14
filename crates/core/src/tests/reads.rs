@@ -140,6 +140,25 @@ fn a_rewind_cascades_through_a_cause_and_a_read_and_stops_where_nothing_it_read_
   assert_eq!(jotted(&carbon, &books), json!(["pay", "rent", "wages", "wages"]), "the check of the wages row ran again, and the check of rent did not");
 }
 
+// Ann watches what `[books]` reads of what `[ledger]` reads of `[roles]`,
+// each through `callsync`. Every one of them keeps its notes in a table named
+// `note`, yet only a commit to `[roles]`, the one whose `note` the chain read,
+// runs her watch again.
+#[test]
+fn a_watch_runs_again_when_a_service_it_read_through_a_chain_of_callsync_reads_commits_what_it_read() {
+  let (_directory, carbon, identity, roles, _books) = books_making(&[]);
+  let room = roles.channel.id.clone();
+  let handed = Rc::new(std::cell::RefCell::new(vec![]));
+  let into = Rc::clone(&handed);
+  let watch = carbon.watch(&room, Some(&identity.id), "GET [books]/texts-of/ledger/roles", Rc::new(move |answer: crate::Result<Value>| into.borrow_mut().push(answer.unwrap()))).unwrap();
+  let cases = [("jots", false), ("ledger", false), ("books", false), ("roles", true)];
+  for (to, runs_again) in cases {
+    let settled = call_now(&carbon, &service(&carbon, &room, to), &actor(&identity), &format!("POST [{to}]/run"), json!({"do": [{"insert": to}]})).unwrap();
+    assert_eq!(settled.watches.contains(&watch), runs_again, "a commit to [{to}]");
+  }
+  assert_eq!(*handed.borrow(), [json!([]), json!(["roles"])]);
+}
+
 #[test]
 fn a_read_through_callsync_reads_one_row_by_key_and_a_search_goes_through_call() {
   let cases = [("callsync", Err(400)), ("call", Ok(()))];

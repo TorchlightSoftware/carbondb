@@ -35,7 +35,7 @@ The words CarbonDB's code, docs and plans use, each with one meaning. A term mar
 - **Rewind**: what a late op, one that sorts before ops already applied, does to a store: the ops after it that touched the same tables are undone, newest first, and run again after it, each forgetting its outcome until it settles again.
 - **Reconsider**: taking one op up again whose cause, or whose denial, changed: undone where it applied, with the later ops that touched its tables, and run again in order, keeping its last outcome until it settles again.
 - **Effect**: what a handler does outside its own service's tables, such as calling another service or sending a request to the world outside. Made on the op's first run and recorded on its log row; replays get the recorded output. A service declares its effects in `service.toml`, `replicate = "never"` (the default) or `"always"`. Effects that need peers fail as unreachable until p2panda.
-- **Watch**: a GET the core runs again whenever a commit writes a table it read, delivering each new answer.
+- **Watch**: a GET the core runs again whenever a commit writes a table it read, in its own service or in another it read through `callsync`, delivering each new answer.
 - **Run state**: what a store is doing: initializing, idle, applying an op, or stopped by a local fault such as a full disk, which answers `503` and leaves ops pending until the store resumes.
 
 ## Access

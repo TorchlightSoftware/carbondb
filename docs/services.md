@@ -32,7 +32,8 @@ const stop = foocorp.watch('GET [chat]/messages', render)
 ```
 
 - An app renders tables through GETs, never ops. `watch` runs the GET, then again whenever a committed op writes a table the GET read. CarbonDB knows what a GET reads (SQLite's authorizer) and what an op writes (its session changeset), so any GET can be watched.
-- A write's caller hears back once the watches its commit owes a run have run again, so a watched view already shows the write.
+- A GET that reads another service through `callsync` chains: what that service reads, and any it reads in turn, joins the watch's read set, each table with its service's store, so a commit there runs the watch again. The watched service never sees the other's tables, and a table named `note` in one service is not `note` in another.
+- A write's caller hears back once the watches its commit owes a run have run again, so a watched view already shows the write: those that read a table it wrote, and those in flight anywhere in its channel when it landed, which `callsync` may yet take to what it wrote, judged when they answer.
 - When the GET fails, the listener receives `undefined` and the error, and the watch runs again after the next commit that writes what it read.
 - Identity-level changes are GETs too, such as `GET [identity]/devices` on the identity's own channel; there is no separate event API.
 - Not built: watches on the system handle, such as `GET [@carbon]/identities`; narrowing a watch from tables to rows; and re-running a watch once for a batch of synced ops, which needs replication.

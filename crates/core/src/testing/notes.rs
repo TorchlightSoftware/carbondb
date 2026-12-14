@@ -19,8 +19,11 @@
 //!   {"fail": "why"}                                fail with a 409
 //!   {"hang": true}                                 never settle, keeping the call for `hung`
 //!
-//! `GET [notes]/hang` never settles either. A call `[notes]` makes to another
-//! service must settle within `NOTES_TIMEOUT`.
+//! `GET [notes]/hang` never settles either. `GET [notes]/texts-of/a` answers
+//! the texts `[a]` holds, read through `callsync`, and `GET [notes]/texts-of/a/b`
+//! what `[a]` answers for `GET [a]/texts-of/b`, so a chain of reads across
+//! services is one key, as a watch, which has no input, needs. A call `[notes]`
+//! makes to another service must settle within `NOTES_TIMEOUT`.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -81,6 +84,9 @@ pub fn texts(db: &dyn Db) -> Result<Value> {
 pub type Context = Rc<dyn HandlerContext>;
 
 fn notes(context: Context) {
+  if let Some(names) = context.resource().strip_prefix("/texts-of/").map(str::to_string) {
+    return texts_of(context, &names);
+  }
   match context.resource() {
     "/run" => {
       let script = context.input()["do"].as_array().cloned().unwrap_or_default();
@@ -95,6 +101,19 @@ fn notes(context: Context) {
       let _ = context.settle(Err(unknown(context.method(), resource)));
     }
   }
+}
+
+// Read the texts of the first service named through `callsync`, or what it
+// answers for the names after it.
+fn texts_of(context: Context, names: &str) {
+  let key = match names.split_once('/') {
+    Some((service, rest)) => format!("GET [{service}]/texts-of/{rest}"),
+    None => format!("GET [{names}]/texts"),
+  };
+  let caller = Rc::clone(&context);
+  context.callsync(&key, Value::Null, Box::new(move |result| {
+    let _ = caller.settle(result);
+  }));
 }
 
 // The texts a handler sees, by the plain name its service gives the table.

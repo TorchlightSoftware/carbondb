@@ -19,7 +19,9 @@
 //!   follows. A read runs on every run, once the service read has applied
 //!   every op before the caller's place, each row read as it stood then, and
 //!   is kept in the service read as read by the caller's op (`ops::reads`), so
-//!   an op applied there at an earlier place re-runs it.
+//!   an op applied there at an earlier place re-runs it. A read made in a GET,
+//!   outside any op, reads as things stand, and the tables it read are kept
+//!   in the GET's run, so a watch on the GET runs again when one is written.
 //!
 //! A call and every call it makes inside its op share one account, which its
 //! service's quota fills and its work spends (`services::quota`). A call
@@ -38,7 +40,7 @@ use serde_json::json;
 
 use crate::carbon::{Cancel, Carbon};
 use crate::calls::deadline::Deadline;
-use crate::calls::watch::WatchId;
+use crate::calls::watch::{StoreTable, WatchId};
 use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, from_service, internal, timed_out};
 use crate::services::error::By;
 use crate::ops::effects::{EffectLog, Turn};
@@ -46,7 +48,7 @@ use crate::ops::reads::{self, Reading};
 use crate::services::quota::Account;
 use crate::channels::service::ServiceStore;
 use crate::sql::call_window::CallWindow;
-use crate::store::Reader;
+use crate::store::{Reader, tables_read};
 use crate::store::as_of::AsOf;
 use crate::{Actor, Call, Routing, Db, HandlerContext, Op, Reply};
 
@@ -118,6 +120,9 @@ pub(crate) struct Run {
   // a `callsync` read made inside one: what its reads of another service are
   // as of, and who they are kept as read by.
   pub(crate) reading: Option<Reading>,
+  // The tables a GET's `callsync` reads read in other services, by store,
+  // which its watch runs again on; an op's are kept in the service read.
+  pub(crate) callsync_reads: Rc<RefCell<Vec<StoreTable>>>,
 }
 
 pub struct ServiceCall {
@@ -334,11 +339,26 @@ impl ServiceCall {
     };
     let (caller, read, here, record_call, record_input) = (Rc::clone(self), conn.clone(), Rc::clone(target), call.clone(), input.clone());
     let settle: Settle = Box::new(move |result, calls, _| {
-      let kept = keep_reads(&here, &read);
+      let kept = caller.keep_reads(&here, &read);
       caller.answered(&record_call, record_input, kept.and(result), calls, reply)
     });
     let callee = ServiceCall::new(target, self.actor.clone(), call, input, conn, self.run.clone(), settle);
     self.run.carbon.route(callee);
+  }
+
+  // End a `callsync` read. One as of an op's place keeps the rows it read in
+  // the service read, as read by that op; one made in a GET, outside any op,
+  // keeps the tables it read in the run, for the GET's watch.
+  fn keep_reads(&self, target: &ServiceStore, conn: &Conn) -> Result<()> {
+    match conn {
+      Conn::AsOf(as_of) => reads::record(target.channel.log(), &target.id, &as_of.end()?, as_of.reading()),
+      Conn::Reader(reader) => {
+        let tables = tables_read(&reader.end()?);
+        self.run.callsync_reads.borrow_mut().extend(tables.into_iter().map(|table| (target.id.clone(), table)));
+        Ok(())
+      }
+      Conn::Writer(_) => Ok(()),
+    }
   }
 
   // A call this one made inside its run has answered: keep it among its calls, and answer.
@@ -377,17 +397,6 @@ impl ServiceCall {
       Conn::Reader(reader) => Box::new(reader.scoped(window)),
       Conn::AsOf(as_of) => Box::new(as_of.scoped(window)),
     })
-  }
-}
-
-// End a `callsync` read. One as of an op's place keeps the rows it read in
-// the service read, as read by that op; one made outside an op reads only
-// what is there now, which no later op changes.
-fn keep_reads(target: &ServiceStore, conn: &Conn) -> Result<()> {
-  match conn {
-    Conn::AsOf(as_of) => reads::record(target.channel.log(), &target.id, &as_of.end()?, as_of.reading()),
-    Conn::Reader(reader) => reader.end().map(|_| ()),
-    Conn::Writer(_) => Ok(()),
   }
 }
 
