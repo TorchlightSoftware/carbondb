@@ -166,6 +166,6 @@ fn each_replicated_stores_running_cell_hash_is_the_hash_of_its_tables_setup_incl
     assert_eq!(crate::ops::results::cells_as_of(store.store(), None).unwrap(), store.store().cell_hash().unwrap(), "{} ({})", store.id, store.runs.package);
   }
   let channel = carbon.opened(&identity.personal).unwrap();
-  let setup = channel.store().reader().unwrap().get("SELECT cells FROM carbon_setup", &[]).unwrap();
+  let setup = channel.store().reader().unwrap().get("SELECT cells FROM carbon_base", &[]).unwrap();
   assert_ne!(setup["cells"], json!(crate::store::cells::CellHash::empty().to_hex()), "[channel]'s setup wrote cells of its own");
 }

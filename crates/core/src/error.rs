@@ -52,12 +52,14 @@ pub(crate) fn stopped(service: &str, failure: &ServiceError) -> ServiceError {
 }
 
 // The codes only the core gives: an op denied because the channel took its
-// device's access away before it, and a message that failed the check every
-// received op passes. The core acts on them and an app trusts them as the
-// core's, so no service may fail with one.
+// device's access away before it, an op a horizon refuses because it was
+// written past the channel's window (`crate::ops::horizons`), and a message
+// that failed the check every received op passes. The core acts on them and
+// an app trusts them as the core's, so no service may fail with one.
 pub const DENIED: &str = "DENIED";
+pub const BEHIND_HORIZON: &str = "BEHIND_HORIZON";
 pub const PROTOCOL_ERROR: &str = "PROTOCOL_ERROR";
-pub const RESERVED: [&str; 2] = [DENIED, PROTOCOL_ERROR];
+pub const RESERVED: [&str; 3] = [DENIED, BEHIND_HORIZON, PROTOCOL_ERROR];
 
 // A service's failure as the core takes it: one with a code only the core
 // gives becomes an internal error saying so.

@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use crate::error::Result;
 use crate::ops::access::Access;
+use crate::ops::horizons::Horizons;
 use crate::store::Store;
 use carbondb_service_bindings::migrations::Migration;
 
@@ -42,6 +43,8 @@ pub struct Channel {
   log: Store,
   // Its access as its log last held it, read again once it changes.
   access: RefCell<Option<Rc<Access>>>,
+  // Its horizons as its `[channel]` last held them, read again once they change.
+  horizons: RefCell<Option<Rc<Horizons>>>,
 }
 
 impl Channel {
@@ -50,7 +53,7 @@ impl Channel {
     std::fs::create_dir_all(directory).map_err(|error| crate::error::bad_request(format!("Cannot create {}: {error}", directory.display())))?;
     let log = Store::open(&log_path(directory, id))?;
     log.migrate(MIGRATIONS)?;
-    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, access: RefCell::default() })
+    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, access: RefCell::default(), horizons: RefCell::default() })
   }
 
   // Its shared log.
@@ -71,6 +74,22 @@ impl Channel {
   // Read its access again next time, now that it changed.
   pub fn access_changed(&self) {
     self.access.borrow_mut().take();
+  }
+
+  // The horizons it decided, as its `[channel]` last held them, read with
+  // `read` when they changed since (`crate::ops::horizons`).
+  pub fn horizons(&self, read: impl FnOnce() -> Result<Horizons>) -> Result<Rc<Horizons>> {
+    if let Some(horizons) = self.horizons.borrow().as_ref() {
+      return Ok(Rc::clone(horizons));
+    }
+    let horizons = Rc::new(read()?);
+    *self.horizons.borrow_mut() = Some(Rc::clone(&horizons));
+    Ok(horizons)
+  }
+
+  // Read its horizons again next time, now that they changed.
+  pub fn horizons_changed(&self) {
+    self.horizons.borrow_mut().take();
   }
 
   // Where one of its services' stores sits.

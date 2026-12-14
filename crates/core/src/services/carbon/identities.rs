@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::steps::{self, Step};
+use carbondb_svc_channel::horizons::Policy;
 use carbondb_svc_channel::names::slugify;
 use carbondb_svc_list::id_of;
 
@@ -275,7 +276,7 @@ impl Founding {
   // first device, and the personal channel inside it, added by `[@carbon]` there.
   fn own_channel(&self, own: &str) -> VecDeque<Step> {
     VecDeque::from([
-      self.call(own, "POST [channel]/origin", json!({"kind": "identity", "name": self.slug, "manage": [self.id]})),
+      self.call(own, "POST [channel]/origin", json!({"kind": "identity", "name": self.slug, "manage": [self.id], "horizons": Policy::default()})),
       self.call(own, "POST [@carbon]/services", json!({"name": "list"})),
       self.call(own, "POST [@carbon]/services", json!({"name": "identity"})),
       self.call(own, "POST [identity]/origin", json!({"device": self.keys.public, "name": self.device_name, "tags": ["manage"], "bundle": self.bundle})),

@@ -43,6 +43,7 @@ fn arrives_recording(carbon: &Rc<crate::Carbon>, space: &crate::ServiceStore, sc
 }
 
 mod access;
+mod horizons;
 mod transactions;
 mod oplog_entries;
 mod run_states;

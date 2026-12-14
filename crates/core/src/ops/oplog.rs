@@ -121,6 +121,18 @@ pub fn settled_of(log: &dyn Db, identities: &BTreeSet<String>) -> Result<Vec<(Lo
   log.all(&sql, &[json!(identities)])?.into_iter().map(|row| Ok((to_row(row.clone())?, serde_json::from_value(row["outcome"].clone())?))).collect()
 }
 
+// The ops that applied here placed before a time, in the shared order: those a horizon with that `as_of` could refuse.
+pub fn applied_before(log: &dyn Db, time: u64) -> Result<Vec<LogRow>> {
+  let sql = format!("SELECT {COLUMNS} FROM carbon_oplog JOIN carbon_outcome USING (hash) WHERE outcome = 'applied' AND time < ? {ORDER}");
+  log.all(&sql, &[json!(time)])?.into_iter().map(to_row).collect()
+}
+
+// Which of the ops given the log holds.
+pub fn logged(log: &dyn Db, hashes: &[String]) -> Result<BTreeSet<String>> {
+  let rows = log.all("SELECT hash FROM carbon_oplog WHERE hash IN (SELECT value FROM json_each(?))", &[json!(json!(hashes).to_string())])?;
+  Ok(rows.iter().map(|row| text(row, "hash")).collect())
+}
+
 // The rows of the ops given that the log holds, in the shared order.
 pub fn rows_of(log: &dyn Db, hashes: &[String]) -> Result<Vec<LogRow>> {
   let sql = format!("SELECT {COLUMNS} FROM carbon_oplog WHERE hash IN (SELECT value FROM json_each(?)) {ORDER}");

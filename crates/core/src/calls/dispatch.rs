@@ -247,7 +247,7 @@ impl Carbon {
     if let Some(expired) = space.expired(&row.op.hash) {
       return self.refuse(space, &row.op, Failure::error(expired));
     }
-    match refused_before_run(space, &row) {
+    match self.refused_before_run(space, &row) {
       Ok(Some(refused)) => return self.refuse(space, &row.op, refused),
       Ok(None) => {}
       Err(failure) => return self.stop(space, failure),
@@ -311,7 +311,7 @@ impl Carbon {
     if !rewind::fits_in_place(&ran.sets, later) {
       return self.rewind(space, op, effects.made().map(<[Made]>::to_vec), later);
     }
-    let ended = self.end(space, op, &ran, result.map_err(|error| Failure { outcome: Outcome::Error, by, error }), calls, effects.made());
+    let ended = self.end(space, op, &ran, result.map_err(|error| Failure { outcome: Outcome::Error, by, error, noted: true }), calls, effects.made());
     match ended.and_then(|(settled, kept)| self.unmake_refused(&settled, effects.made()).map(|_| (settled, kept))) {
       Ok((settled, kept)) => {
         self.set_run_state(space, RunState::Idle);
@@ -336,7 +336,10 @@ impl Carbon {
     let log = space.channel.log();
     made.iter().try_for_each(|made| oplog::record_effects(log, hash, made))?;
     let before = oplog::record_outcome(log, hash, failure.map_or(Outcome::Applied, |failure| failure.outcome))?;
-    let noted = self.note_outcome(&space.channel, hash, failure.map(|failure| (failure.by, &failure.error)))?;
+    let noted = match failure {
+      Some(failure) if !failure.noted => None,
+      _ => self.note_outcome(&space.channel, hash, failure.map(|failure| (failure.by, &failure.error)))?,
+    };
     Ok(Kept { before, noted })
   }
 
@@ -356,6 +359,7 @@ impl Carbon {
   fn outcome_changed(self: &Rc<Self>, space: &ServiceStore, hash: &str, before: Option<Outcome>, now: Outcome) {
     if before != Some(now) {
       self.when_access_settled(space, hash);
+      self.when_horizon_settled(space, hash);
     }
     if before.is_none_or(Outcome::applied) == now.applied() {
       return;
@@ -684,11 +688,18 @@ fn next_row(space: &ServiceStore) -> Result<Option<LogRow>> {
   oplog::row(space.channel.log(), &hash)?.map(Some).ok_or_else(|| crate::error::internal(format!("{} points to op {hash}, which its channel's log lacks", space.called())))
 }
 
-// Why the core refuses an op before it runs, if it does: its cause failed here, or its channel's access denies it.
-fn refused_before_run(space: &ServiceStore, row: &LogRow) -> Result<Option<Failure>> {
-  match cause_failed_for(space, row)? {
-    Some(failed) => Ok(Some(Failure::error(failed))),
-    None => Ok(space.channel.access()?.denies(row).map(Failure::denied)),
+impl Carbon {
+  // Why the core refuses an op before it runs, if it does: its cause failed
+  // here, a horizon refuses it, or its channel's access denies it.
+  fn refused_before_run(self: &Rc<Self>, space: &ServiceStore, row: &LogRow) -> Result<Option<Failure>> {
+    if let Some(failed) = cause_failed_for(space, row)? {
+      return Ok(Some(Failure::error(failed)));
+    }
+    if let Some(behind) = self.horizons(&space.channel)?.refuses(row) {
+      let own = row.op.device.is_some() && row.op.device == self.device_in(&space.channel)?;
+      return Ok(Some(Failure::behind(behind, own)));
+    }
+    Ok(space.channel.access()?.denies(row).map(Failure::denied))
   }
 }
 
@@ -698,21 +709,28 @@ fn cause_failed_for(space: &ServiceStore, row: &LogRow) -> Result<Option<Service
   Ok(oplog::outcome(space.channel.log(), cause)?.is_some_and(|outcome| !outcome.applied()).then(|| cause_failed(cause)))
 }
 
-// Why an op did not apply: an error or a denial, who made it, and the error.
+// Why an op did not apply: an error or a denial, who made it, the error,
+// and whether `[@error]` notes it here.
 pub(crate) struct Failure {
   outcome: Outcome,
   by: By,
   error: ServiceError,
+  noted: bool,
 }
 
 impl Failure {
   // An error the core made, refusing an op before or instead of its handler.
   fn error(error: ServiceError) -> Failure {
-    Failure { outcome: Outcome::Error, by: By::Core, error }
+    Failure { outcome: Outcome::Error, by: By::Core, error, noted: true }
   }
 
   fn denied(error: ServiceError) -> Failure {
-    Failure { outcome: Outcome::Denied, by: By::Core, error }
+    Failure { outcome: Outcome::Denied, by: By::Core, error, noted: true }
+  }
+
+  // An op a horizon refuses: noted only on the device that made it, whose app decides what becomes of it; its peers drop it.
+  fn behind(error: ServiceError, own: bool) -> Failure {
+    Failure { noted: own, ..Failure::error(error) }
   }
 }
 

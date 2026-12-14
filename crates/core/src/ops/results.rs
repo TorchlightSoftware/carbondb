@@ -11,8 +11,9 @@
 //!
 //! Each result also keeps the change its changeset made to the store's cell
 //! hash (`crate::store::cells`), so the store's hash as of any place is what
-//! its service's setup left plus the change of each op applied up to there
-//! (`cells_as_of`). A late op applied in place changes no row a later op
+//! its kept results start from, its service's setup and the ops pruned
+//! behind a horizon (`prune`), plus the change of each op applied up to
+//! there (`cells_as_of`). A late op applied in place changes no row a later op
 //! touched, so its change is the same as at its place; a rewind forgets the
 //! changes of the ops it undoes with their results, and records them again
 //! as they run again.
@@ -53,14 +54,34 @@ pub fn record(store: &Store, hash: &str, result: &OpResult, read_set: &[Read], c
   rows(changeset)?.iter().try_for_each(|row| store.run(written, &[json!(row.table), json!(row.key), json!(hash)]).map(|_| ()))
 }
 
-// Add the change a setup's changeset made to the cell hash its service's setup leaves.
+// Add the change a setup's changeset made to the cell hash the store's kept results start from.
 pub fn set_up(db: &dyn Db, changeset: &[u8]) -> Result<()> {
-  let cells = setup_cells(db)? + delta(changeset)?;
-  db.run("INSERT OR REPLACE INTO carbon_setup (one, cells) VALUES (1, ?)", &[json!(cells.to_hex())]).map(|_| ())
+  add_to_base(db, delta(changeset)?)
 }
 
-// A store's cell hash as of a place: what its service's setup left, plus
-// the change of each op applied up to and including it; as of now, with no place.
+// Prune the results of ops behind a horizon (`crate::ops::prune`): fold
+// their changes into the cell hash the kept results start from, and drop
+// them, with their pointers and the rows they wrote.
+pub fn prune(db: &dyn Db, hashes: &[String]) -> Result<()> {
+  let hashes = json!(json!(hashes).to_string());
+  let changed = db.all("SELECT cells FROM carbon_result WHERE hash IN (SELECT value FROM json_each(?))", std::slice::from_ref(&hashes))?;
+  add_to_base(db, changed.iter().map(|row| CellHash::from_hex(row["cells"].as_str().unwrap_or_default())).sum::<Result<CellHash>>()?)?;
+  ["carbon_result", "carbon_pointer", "carbon_write"].iter().try_for_each(|table| db.run(&format!("DELETE FROM {table} WHERE hash IN (SELECT value FROM json_each(?))"), std::slice::from_ref(&hashes)).map(|_| ()))
+}
+
+// The ops a store points to placed before a time, which pruning may have dropped from the log.
+pub fn pointed_before(db: &dyn Db, time: u64) -> Result<Vec<String>> {
+  Ok(db.all("SELECT hash FROM carbon_pointer WHERE time < ?", &[json!(time)])?.iter().filter_map(|row| row["hash"].as_str().map(str::to_string)).collect())
+}
+
+fn add_to_base(db: &dyn Db, changed: CellHash) -> Result<()> {
+  let cells = base_cells(db)? + changed;
+  db.run("INSERT OR REPLACE INTO carbon_base (one, cells) VALUES (1, ?)", &[json!(cells.to_hex())]).map(|_| ())
+}
+
+// A store's cell hash as of a place: what its kept results start from,
+// plus the change of each op applied up to and including it; as of now,
+// with no place. A place behind the horizon it was pruned behind has no hash here.
 pub fn cells_as_of(db: &dyn Db, place: Option<&Pointer>) -> Result<CellHash> {
   let changed = match place {
     Some(place) => db.all(
@@ -69,12 +90,12 @@ pub fn cells_as_of(db: &dyn Db, place: Option<&Pointer>) -> Result<CellHash> {
     )?,
     None => db.all("SELECT cells FROM carbon_result", &[])?,
   };
-  changed.iter().map(|row| CellHash::from_hex(row["cells"].as_str().unwrap_or_default())).chain([setup_cells(db)]).sum()
+  changed.iter().map(|row| CellHash::from_hex(row["cells"].as_str().unwrap_or_default())).chain([base_cells(db)]).sum()
 }
 
-// The cell hash its service's setup left the store at.
-fn setup_cells(db: &dyn Db) -> Result<CellHash> {
-  let row = db.get("SELECT cells FROM carbon_setup", &[])?;
+// The cell hash the store's kept results start from.
+fn base_cells(db: &dyn Db) -> Result<CellHash> {
+  let row = db.get("SELECT cells FROM carbon_base", &[])?;
   row["cells"].as_str().map_or(Ok(CellHash::empty()), CellHash::from_hex)
 }
 

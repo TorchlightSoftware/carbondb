@@ -32,3 +32,30 @@ CREATE TABLE IF NOT EXISTS carbon_outcome (
   hash TEXT PRIMARY KEY,
   outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'error', 'denied'))
 ) WITHOUT ROWID;
+
+-- The horizon this device last pruned the channel's history behind, and the
+-- op that recorded it (`crate::ops::prune`): should it stop holding, what
+-- was pruned is gone, and the channel stops here.
+CREATE TABLE IF NOT EXISTS carbon_pruned (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  horizon TEXT NOT NULL,
+  op TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- This device's promise in each voting round on a horizon, by the horizon
+-- it follows: the proposal it endorsed, kept before its endorsement goes
+-- out, so it never endorses another after the same one, across restarts
+-- (`crate::nodes::horizons`).
+CREATE TABLE IF NOT EXISTS carbon_promise (
+  last_horizon TEXT PRIMARY KEY,
+  proposal TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- Devices this device found endorsing two proposals after one horizon, with
+-- the two signatures, kept until a horizon carries them as evidence.
+CREATE TABLE IF NOT EXISTS carbon_evidence (
+  device TEXT NOT NULL,
+  last_horizon TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  PRIMARY KEY (device, last_horizon)
+) WITHOUT ROWID;

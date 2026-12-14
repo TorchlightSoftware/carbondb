@@ -10,7 +10,8 @@
 //! identities it meets in its channels. Devices join identities, and
 //! identities channels, by pairing (`pairing`), and leave them, or have a
 //! device revoked, by revocations (`removals`), which every device of an
-//! identity records as its list revokes a device (`revocations`).
+//! identity records as its list revokes a device (`revocations`). Each
+//! channel followed votes on its horizons (`horizons`, `voting`).
 //!
 //! Every node in the process runs on one multi-threaded tokio runtime of its
 //! own (`runtime`), not on the core's thread: that thread runs SQLite,
@@ -20,6 +21,7 @@
 
 pub mod codes;
 pub(crate) mod frames;
+pub(crate) mod horizons;
 pub(crate) mod lists;
 mod load;
 mod members;
@@ -29,6 +31,7 @@ pub mod receive;
 pub(crate) mod removals;
 pub(crate) mod revocations;
 pub(crate) mod spaces;
+pub(crate) mod voting;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,6 +43,7 @@ use std::sync::{Arc, OnceLock};
 use p2panda::network::MdnsDiscoveryMode;
 use p2panda::node::AckPolicy;
 use p2panda::{Credentials, Hash, Node, NodeBuilder};
+use p2panda_net::gossip::GossipConfig;
 use serde_json::Value;
 
 use crate::carbon::Carbon;
@@ -50,6 +54,11 @@ use crate::services::carbon as local;
 // The network CarbonDB's nodes form, apart from other p2panda applications'.
 // It is not secret: spaces are encrypted towards their members.
 const NETWORK: &str = "carbondb";
+
+// The largest message a node gossips, on every node of CarbonDB's network
+// alike: room for a horizon proposal and its endorsements from a channel of
+// a few hundred devices (`horizons`), past p2panda's default of 4 KiB.
+const GOSSIP_MAX_BYTES: usize = 256 * 1024;
 
 // CarbonDB's network, as p2panda names it: a node connects only to nodes on the same one.
 pub(crate) fn network_id() -> p2panda::NetworkId {
@@ -86,6 +95,8 @@ pub(crate) struct Nodes {
   pub(crate) lists: lists::Lists,
   // The pairings under way here.
   pub(crate) pairings: pairing::Pairings,
+  // The voting rounds on horizons this device takes part in.
+  pub(crate) votes: horizons::Votes,
   // The channels loaded in the `ref` sync mode, whose refs and services are watched.
   loading: RefCell<std::collections::HashSet<String>>,
 }
@@ -105,6 +116,7 @@ impl Carbon {
   pub(crate) fn run_nodes(self: &Rc<Self>) -> Result<()> {
     self.take_arrivals();
     self.take_list_arrivals();
+    self.take_vote_arrivals();
     self.resume_asking_devices();
     let carbon = Rc::downgrade(self);
     let deliver = Rc::new(move |listed: Result<Value>| {
@@ -219,15 +231,16 @@ impl Carbon {
   }
 }
 
-// A node for an identity: its credentials and store, CarbonDB's network,
-// acknowledging each op once it is logged, and the relays, bootstraps and mDNS
-// the config names.
+// A node for an identity: its credentials and store, CarbonDB's network and
+// its gossip limit, acknowledging each op once it is logged, and the relays,
+// bootstraps and mDNS the config names.
 fn builder(credentials: Credentials, store: &std::path::Path, network: &Network) -> NodeBuilder {
   let builder = p2panda::builder()
     .credentials(credentials)
     .database_url(&format!("sqlite://{}?mode=rwc", store.display()))
     .network_id(network_id())
     .ack_policy(AckPolicy::Explicit)
+    .gossip_config(GossipConfig { max_message_size: GOSSIP_MAX_BYTES, ..GossipConfig::default() })
     .mdns_mode(mdns_mode(network.mdns));
   let builder = network.relays.iter().fold(builder, |builder, relay| builder.relay_url(relay.clone()));
   network.bootstrap.iter().fold(builder, |builder, bootstrap| builder.bootstrap(bootstrap.node, bootstrap.relay.clone()))

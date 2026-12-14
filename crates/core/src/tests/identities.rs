@@ -26,7 +26,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
   assert_eq!(logged(&own), vec!["POST [channel]/origin", "POST [channel]/services", "POST [channel]/services", "POST [channel]/ref", "POST [channel]/seal"]);
   assert!(entries(&own).iter().all(|op| op.author == Some(identity.id.clone()) && op.device == Some(identity.device.clone())));
   let answer = |channel: &str, key: &str, input: Value| on(&carbon, channel, &identity, key, input).unwrap();
-  assert_eq!(answer(&identity.channel, "GET [channel]/origin", Value::Null), json!({"kind": "identity", "name": "alice", "manage": [identity.id]}));
+  assert_eq!(answer(&identity.channel, "GET [channel]/origin", Value::Null), json!({"kind": "identity", "name": "alice", "manage": [identity.id], "horizons": carbondb_svc_channel::horizons::Policy::default()}), "horizons are on by default");
   assert_eq!(answer(&identity.channel, "GET [identity]/origin", Value::Null), json!({"id": identity.id, "device": identity.device}));
   assert_eq!(answer(&identity.channel, "GET [identity]/devices", Value::Null), json!([{"pubkey": identity.device, "name": "Pixel9", "tags": ["manage"]}]));
   assert_eq!(answer(&identity.channel, "GET [list]/origin", Value::Null), json!({"id": identity.id, "device": identity.device}), "the identity's id is its list's");
@@ -37,7 +37,7 @@ fn founds_its_own_channel_sealed_with_identity_and_a_personal_channel_by_ops() {
   let sealed = on(&carbon, &identity.channel, &identity, "POST [channel]/ref", json!({"channel": "c1", "kind": "team", "name": "Sales"})).unwrap_err();
   assert_eq!((sealed.status, sealed.message.as_str()), (403, "This channel is sealed and takes no further changes"));
 
-  assert_eq!(answer(&identity.personal, "GET [channel]/origin", Value::Null), json!({"kind": "personal", "name": "alice", "manage": [identity.id]}));
+  assert_eq!(answer(&identity.personal, "GET [channel]/origin", Value::Null), json!({"kind": "personal", "name": "alice", "manage": [identity.id], "horizons": carbondb_svc_channel::horizons::Policy::default()}));
   let services = answer(&identity.personal, "GET [channel]/services", Value::Null);
   assert_eq!((services[0]["name"].clone(), services[0]["version"].clone()), (json!("notes"), json!("notes-v1")));
   assert_eq!(answer(&identity.personal, "GET [notes]/texts", Value::Null), json!([]));

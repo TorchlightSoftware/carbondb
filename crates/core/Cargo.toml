@@ -27,6 +27,7 @@ tokio-stream = "0.1"
 p2panda = "0.8.2"
 p2panda-core = "0.8.2"
 p2panda-encryption = "0.8.2"
+p2panda-net = "0.8.2"
 p2panda-spaces = "0.8.2"
 getrandom = "0.4.3"
 wasmtime = { version = "=50.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "component-model-async", "async", "std", "cache", "parallel-compilation"] }

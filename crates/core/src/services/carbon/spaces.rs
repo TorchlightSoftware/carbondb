@@ -31,6 +31,7 @@ use crate::ops::effects::timed;
 use crate::{HandlerContext, Reply, Routing, keys};
 use carbondb_service_bindings::signature::claim;
 use carbondb_svc_channel::Named;
+use carbondb_svc_channel::horizons::Policy;
 
 // The `create` effect: a new channel, for the identity named or acting, or a
 // new service's store in the caller's channel, created here. It answers the
@@ -162,7 +163,7 @@ pub fn add_channel(call: Rc<ServiceCall>) {
       Err(error) => return settle(&caller, Err(error)),
     };
     let reference = json!({"channel": created, "kind": request.kind, "name": request.name, "slug": request.slug, "cascade": request.cascade});
-    let origin = Step { space: created, actor: caller.actor.clone(), key: "POST [channel]/origin", input: json!({"kind": request.kind, "name": request.name, "manage": request.manage.unwrap_or_else(|| vec![identity]), "frame_ms": request.frame_ms}) };
+    let origin = Step { space: created, actor: caller.actor.clone(), key: "POST [channel]/origin", input: json!({"kind": request.kind, "name": request.name, "manage": request.manage.unwrap_or_else(|| vec![identity]), "frame_ms": request.frame_ms, "horizons": Policy::default()}) };
     let answering = Rc::clone(&caller);
     HandlerContext::callsync(Rc::clone(&caller), "POST [channel]/ref", reference, Box::new(move |referred| match referred {
       Ok(referred) => {

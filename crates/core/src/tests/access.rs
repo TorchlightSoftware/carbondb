@@ -12,27 +12,27 @@ use crate::ops::oplog::LogRow;
 use crate::testing::until;
 use crate::{Call, Carbon};
 
-const ROOM: &str = "room";
-const NOTES: &str = "notes-in-room";
+pub(super) const ROOM: &str = "room";
+pub(super) const NOTES: &str = "notes-in-room";
 
 // An op in a scenario: when it was made, by which identity's device, at
 // which seq of that device's log, its call, and the effects its first run made.
-struct Sent {
+pub(super) struct Sent {
   time: u64,
-  identity: &'static str,
-  device: &'static str,
+  identity: String,
+  device: String,
   seq: u64,
   key: &'static str,
   input: Value,
   effects: Option<Vec<Made>>,
 }
 
-fn sent(time: u64, (identity, device, seq): (&'static str, &'static str, u64), key: &'static str, input: Value) -> Sent {
-  Sent { time, identity, device, seq, key, input, effects: None }
+pub(super) fn sent(time: u64, (identity, device, seq): (&str, &str, u64), key: &'static str, input: Value) -> Sent {
+  Sent { time, identity: identity.into(), device: device.into(), seq, key, input, effects: None }
 }
 
 // A `[notes]` op inserting a note.
-fn note(time: u64, by: (&'static str, &'static str, u64), text: &str) -> Sent {
+pub(super) fn note(time: u64, by: (&str, &str, u64), text: &str) -> Sent {
   sent(time, by, "POST [notes]/run", json!({"do": [{"insert": text}]}))
 }
 
@@ -74,9 +74,9 @@ fn reference(time: u64, by: (&'static str, &'static str, u64), name: &str) -> Se
 }
 
 // The row an op travels as, with its seq, stamped with the version of its service this replica runs.
-fn row(carbon: &Carbon, sent: &Sent) -> LogRow {
+pub(super) fn row(carbon: &Carbon, sent: &Sent) -> LogRow {
   let call = Call::from_key(sent.key).unwrap();
-  let actor = Actor { identity: Some(sent.identity.into()), device: Some(sent.device.into()) };
+  let actor = Actor { identity: Some(sent.identity.clone()), device: Some(sent.device.clone()) };
   let package = if sent.key.contains("[channel]") { "channel" } else { "notes" };
   let op = stamp(&actor, &call, &sent.input, &carbon.services().version(package), sent.time);
   LogRow { effects: sent.effects.clone(), seq: Some(sent.seq), ..LogRow::new(op) }
@@ -84,8 +84,12 @@ fn row(carbon: &Carbon, sent: &Sent) -> LogRow {
 
 // A fresh replica of the room, with a `[notes]` service the room names, as `[@carbon]` would have it.
 fn device() -> (tempfile::TempDir, Rc<Carbon>) {
-  let (directory, carbon) = carbon();
-  let room = carbon.create_channel(ROOM, "alice").unwrap();
+  holding_room(carbon(), "alice")
+}
+
+// A device holding the room for an identity, with a `[notes]` service the room names.
+pub(super) fn holding_room((directory, carbon): (tempfile::TempDir, Rc<Carbon>), identity: &str) -> (tempfile::TempDir, Rc<Carbon>) {
+  let room = carbon.create_channel(ROOM, identity).unwrap();
   carbon.create_service(&room, NOTES, Runs { package: "notes".into(), name: "notes".into() }).unwrap();
   let channel = carbon.opened(ROOM).unwrap();
   until(|| channel.store().reader().unwrap().get("SELECT 1 AS present FROM sqlite_master WHERE name = 'service'", &[]).is_ok_and(|row| !row.is_null()));
@@ -101,6 +105,11 @@ fn settled(space: &crate::ServiceStore) -> bool {
 
 // A replica that received these rows in this order.
 fn replica(rows: &[&LogRow]) -> (tempfile::TempDir, Rc<Carbon>) {
+  replica_of(device, rows)
+}
+
+// A replica a device made received these rows in this order.
+pub(super) fn replica_of(device: fn() -> (tempfile::TempDir, Rc<Carbon>), rows: &[&LogRow]) -> (tempfile::TempDir, Rc<Carbon>) {
   let (directory, carbon) = device();
   for row in rows {
     let store = if row.op.key.contains("[channel]") { ROOM } else { NOTES };
@@ -110,7 +119,7 @@ fn replica(rows: &[&LogRow]) -> (tempfile::TempDir, Rc<Carbon>) {
 }
 
 // What a replica holds once it has settled every op: its notes, refs and managers, and what became of each op.
-fn state(carbon: &Rc<Carbon>) -> Value {
+pub(super) fn state(carbon: &Rc<Carbon>) -> Value {
   let (room, notes) = (carbon.opened(ROOM).unwrap(), carbon.opened(NOTES).unwrap());
   until(|| settled(&room) && settled(&notes));
   let read = |db: &dyn Db, sql: &str| db.all(sql, &[]).unwrap();
@@ -128,16 +137,21 @@ fn state(carbon: &Rc<Carbon>) -> Value {
 // and of its reverse, checking every replica settles the same, holding the
 // notes and refs expected.
 fn settles(name: &str, sent: &[Sent], notes: Value, refs: Value) -> Value {
+  settles_on(device, name, sent, notes, refs)
+}
+
+// The same, each replica one a device made.
+pub(super) fn settles_on(device: fn() -> (tempfile::TempDir, Rc<Carbon>), name: &str, sent: &[Sent], notes: Value, refs: Value) -> Value {
   let (_directory, author) = device();
   let rows: Vec<LogRow> = sent.iter().map(|sent| row(&author, sent)).collect();
-  let (_in_order, in_order) = replica(&rows.iter().collect::<Vec<_>>());
+  let (_in_order, in_order) = replica_of(device, &rows.iter().collect::<Vec<_>>());
   let expected = state(&in_order);
   assert_eq!((&expected["notes"], &expected["refs"]), (&notes, &refs), "{name}: in order");
   let n = rows.len();
   let forward: Vec<usize> = (0..n).collect();
   let backward: Vec<usize> = (0..n).rev().collect();
   for order in [forward, backward].iter().flat_map(|order| (0..n).map(move |at| [&order[at..], &order[..at]].concat())) {
-    let (_directory, carbon) = replica(&order.iter().map(|at| &rows[*at]).collect::<Vec<_>>());
+    let (_directory, carbon) = replica_of(device, &order.iter().map(|at| &rows[*at]).collect::<Vec<_>>());
     assert_eq!(state(&carbon), expected, "{name}: delivered in order {order:?}");
   }
   expected

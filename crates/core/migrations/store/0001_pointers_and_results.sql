@@ -26,9 +26,10 @@ CREATE TABLE IF NOT EXISTS carbon_result (
   cells TEXT NOT NULL
 ) WITHOUT ROWID;
 
--- The cell hash the service's setup left its tables at, before any op, in
--- hex: each setup adds the change its changeset made.
-CREATE TABLE IF NOT EXISTS carbon_setup (
+-- The cell hash a store's kept results start from, in hex: what its
+-- service's setup left its tables at, each setup adding the change its
+-- changeset made, plus the changes of the ops pruned behind a horizon.
+CREATE TABLE IF NOT EXISTS carbon_base (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   cells TEXT NOT NULL
 ) WITHOUT ROWID;

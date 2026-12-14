@@ -17,7 +17,7 @@ use crate::channels::channel::Channel;
 use crate::channels::service::ServiceStore;
 use crate::error::Result;
 use crate::ops::access;
-use crate::ops::oplog::{self, Outcome};
+use crate::ops::oplog::{self, LogRow, Outcome};
 
 impl Carbon {
   // What became of a `[channel]` op changed: when it carries a revocation or a welcome, the channel's access changed.
@@ -45,7 +45,13 @@ impl Carbon {
   fn reconsider_denials(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
     let access = channel.access()?;
     let settled = oplog::settled_of(channel.log(), &access.identities())?;
-    for (row, _) in settled.iter().filter(|(row, outcome)| denied_otherwise(*outcome, access.denies(row).is_some())) {
+    let otherwise: Vec<LogRow> = settled.into_iter().filter(|(row, outcome)| denied_otherwise(*outcome, access.denies(row).is_some())).map(|(row, _)| row).collect();
+    self.take_up_again(channel, &otherwise)
+  }
+
+  // Take ops up again in their stores, undone where they applied, to settle anew at their turn.
+  pub(crate) fn take_up_again(self: &Rc<Self>, channel: &Rc<Channel>, rows: &[LogRow]) -> Result<()> {
+    for row in rows {
       let store = self.named_store(channel, &row.service()?)?;
       store.reconsider(&row.op.hash);
       self.drain(&store);

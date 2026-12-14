@@ -214,6 +214,9 @@ impl Carbon {
       if store.channel.id == space && tables.iter().any(|table| table == "member") {
         self.converge_members(space);
       }
+      if store.channel.id == space && tables.iter().any(|table| table == "horizon") {
+        self.horizons_changed(&store.channel);
+      }
     }
     self.offer_all_held();
     let watches = self.watches.on(space);

@@ -173,6 +173,11 @@ pub fn revert(db: &dyn Db, hash: &str, at: u64) -> Result<()> {
   db.run("UPDATE error SET reverted = ? WHERE hash = ? AND kind = 'op' AND reverted IS NULL", &[json!(at), json!(hash)]).map(|_| ())
 }
 
+// Drop the entries of other devices' ops pruned behind a horizon (`crate::ops::prune`).
+pub fn forget(db: &dyn Db, hashes: &[String]) -> Result<()> {
+  db.run("DELETE FROM error WHERE kind = 'op' AND hash IN (SELECT value FROM json_each(?))", &[json!(json!(hashes).to_string())]).map(|_| ())
+}
+
 // Why an op did not apply here, and who said so, while that stands.
 pub fn of(db: &dyn Db, hash: &str) -> Result<Option<(By, ServiceError)>> {
   let row = db.get("SELECT made_by, error FROM error WHERE hash = ? AND kind = 'op' AND reverted IS NULL", &[json!(hash)])?;
@@ -205,6 +210,14 @@ impl Carbon {
       None => revert(db, hash, wall()),
     })?;
     Ok(Some(Noted { space: space.id.clone(), tables: tables(&changeset)? }))
+  }
+
+  // Drop from a channel's `[@error]` the entries of ops pruned behind a horizon, and run its watches again.
+  pub(crate) fn forget_errors(self: &Rc<Self>, channel: &Rc<Channel>, hashes: &[String]) -> Result<()> {
+    let space = self.local_store(channel, PACKAGE)?;
+    let (_, changeset) = space.store().write(|db| forget(db, hashes))?;
+    self.committed(&space.id, &tables(&changeset)?);
+    Ok(())
   }
 
   // Note a message that failed the receive check in its channel's `[@error]`, and run its watches again.

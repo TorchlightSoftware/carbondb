@@ -47,7 +47,7 @@ A builtin service that manages cryptographic identities and system calls. On the
 | `POST [@carbon]/request` | | `{code, device, expires}`: on the system handle, this device asks to join an identity under a new key pair, and the code shows it, for a device already in the identity to scan with `POST [identity]/welcome`. Once welcomed, this device records the identity and loads it ([docs/sync.md](sync.md#joining)); single-node, `501 SINGLE_NODE` |
 | `POST [@carbon]/accept` | `code` | `{device, expires}`: on the system handle, this device accepts an invitation `POST [identity]/invite` made, under a new key pair, asking the device that made it; single-node, `501 SINGLE_NODE` |
 | `DELETE [@carbon]/requests/:device` | | `{}`: this device stops asking to join an identity |
-| `POST [@carbon]/channel` | `kind`, `name`, `manage` (default: you), `slug`, `cascade`, `frame_ms` | `{channel, kind, name, slug, cascade}`: a new channel inside this one, which this one points to; `frame_ms` sets its frame limit, as `PUT [channel]/frame` does |
+| `POST [@carbon]/channel` | `kind`, `name`, `manage` (default: you), `slug`, `cascade`, `frame_ms` | `{channel, kind, name, slug, cascade}`: a new channel inside this one, which this one points to; `frame_ms` sets its frame limit, as `PUT [channel]/frame` does. Its horizons are on, under the default policy ([horizons](#horizons)), as they are in an identity's own channel |
 | `POST [@carbon]/services` | `name`, `package` (default: the name) | `{name, service, version}`: a new service running the package, named `[name]` in this channel |
 | `GET [@carbon]/identities` | | `[{slug, id, channel, personal, device}]`: the identities on this device |
 | `GET [@carbon]/status` | `service` (optional) | `{name, access, sync, peers, state}` for a service, and `error` once stopped; for the channel, its own `state` and also `services: [{name, access, sync, state}]`. `state` is `initializing`, `idle`, `applying` or `stopped`. `access` is the acting identity's. `sync` is always `off` and `peers` always empty for now, whether or not this device syncs |
@@ -61,10 +61,10 @@ A builtin local service in every channel holding every error on this device in t
 
 Two kinds of entry land here, each written by the core as it happens:
 
-- **An op that did not apply here** (`kind: "op"`): an error, its service or the core giving why, or denied, the channel having taken its device's access away before it (`403 DENIED`). Such an op may have applied on its author's device and failed once other devices' ops landed ahead of it in the shared order, or failed on its first run. Every replica running the same version decides the same ops alike, the author's device included once its rewind re-runs them, so each finds them here. An op a later run applies stays listed, `reverted` the time this device applied it, until it fails again; an entry still standing has `reverted: null`.
+- **An op that did not apply here** (`kind: "op"`): an error, its service or the core giving why, or denied, the channel having taken its device's access away before it (`403 DENIED`). An op of this device's a horizon refused, written offline past the channel's window, is listed as `410 BEHIND_HORIZON`, here only: the other devices drop theirs ([horizons](#horizons)). Such an op may have applied on its author's device and failed once other devices' ops landed ahead of it in the shared order, or failed on its first run. Every replica running the same version decides the same ops alike, the author's device included once its rewind re-runs them, so each finds them here. An op a later run applies stays listed, `reverted` the time this device applied it, until it fails again; an entry still standing has `reverted: null`.
 - **A message that failed the check** every received op passes (`kind: "message"`, `400 PROTOCOL_ERROR`), which never became an op ([sync.md](sync.md#receiving)): kept as evidence, keyed by its p2panda operation hash, with its p2panda author, when it arrived, the signed operation, and which check it failed (`details.failed`).
 
-Each entry says who made it, `by`: `"core"`, which refused an op before or instead of its handler (a denial, a cause that failed, a deadline that passed, a service version this device lacks) or failed a message, or the service whose handler failed the op, named as the channel names it (`"[notes]"`, `"[@carbon]"`). A service cannot fail with a code only the core gives, `DENIED` or `PROTOCOL_ERROR`: its call fails with a `500 INTERNAL_ERROR` saying so, and that is what this lists. Entries are this device's own record and never leave it. A watch on `[@error]` runs again whenever an entry is written, as on any service. The app decides what to do with each entry, since that depends on its domain and schema: tell its user, drop it, or re-issue an op's input as a new op. It answers GETs only; a write to it is refused, as any unknown call is.
+Each entry says who made it, `by`: `"core"`, which refused an op before or instead of its handler (a denial, a cause that failed, a deadline that passed, a service version this device lacks) or failed a message, or the service whose handler failed the op, named as the channel names it (`"[notes]"`, `"[@carbon]"`). A service cannot fail with a code only the core gives, `DENIED`, `BEHIND_HORIZON` or `PROTOCOL_ERROR`: its call fails with a `500 INTERNAL_ERROR` saying so, and that is what this lists. Entries are this device's own record and never leave it. A watch on `[@error]` runs again whenever an entry is written, as on any service. The app decides what to do with each entry, since that depends on its domain and schema: tell its user, drop it, or re-issue an op's input as a new op. It answers GETs only; a write to it is refused, as any unknown call is.
 
 | Call | Input | Output |
 |---|---|---|
@@ -108,8 +108,12 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 
 | Call | Input | Output |
 |---|---|---|
-| `GET [channel]/origin` | | `{kind, name, manage, frame_ms}`: what the channel is, written when it was created; `frame_ms` only once set |
+| `GET [channel]/origin` | | `{kind, name, manage, frame_ms, horizons}`: what the channel is, written when it was created; `frame_ms` only once set; `horizons`, its horizon policy, only while it mints horizons |
 | `PUT [channel]/frame` | `frame_ms` | `{frame_ms}`: the channel's frame limit, from 1 to 1000 ms, how long at most what a sync brings waits before it applies ([sync.md](sync.md#receiving)); 200 ms when none is set. Needs `manage` |
+| `GET [channel]/horizons` | | `{policy, last: {hash, as_of, electorate}}`: the channel's horizon policy, null when it mints none, and the last link of its chain that holds, the origin before any horizon |
+| `PUT [channel]/horizons` | a policy, or null | `{horizons}`: sets the channel's horizon policy, or turns horizons off. Every setting is above zero, and `interval_ms` under `window_ms`. Needs `manage` |
+| `POST [channel]/horizon` | a proposal, `endorsements` | `{horizon, electorate}`: records a horizon its electorate decided, named by its proposal's hash; its voting round mints it. A `409` unless it follows the chain's last link; a `400` unless its `as_of` and every cutline move forward; a `403` unless a majority of its electorate endorsed it, each signature verified, or its evidence of double signing verifies. Needs no `manage` |
+| `POST [channel]/exclusion` | `last_horizon`, `devices`, `signatures` | `{excluded, undone}`: takes devices out of the electorate of the horizon after a decided one, signed by two thirds of that horizon's managers, each through a device its heads show as theirs; a horizon already decided there whose electorate held one of them no longer holds, nor does any after it. Needs no `manage` |
 | `POST [channel]/seal` | | `{sealed: true}`: the channel refuses every later POST |
 | `POST [channel]/services` | `name`, `space`, `package`, `version`, `calls`, `signature` | `{name, service, version}`: names a service `[@carbon]` created, with the services it calls; only with the op's device key's signature over what it names, which only `[@carbon]` makes; a 409 when its calls would close a cycle among the channel's services ([architecture.md](architecture.md#calls-between-services)) |
 | `GET [channel]/services` | | `[{name, service, package, version, calls}]` |
@@ -132,6 +136,23 @@ A channel mediates access to its services. `[channel]` is itself a replicated se
 | `DELETE [channel]/refs/:channel` | | `{}`: drops this channel's ref to another |
 
 `cascade` takes `remove`, where losing access to this channel removes access to the one it points to, and `delete`, where deleting this channel deletes that one, given `manage` there.
+
+### Horizons
+
+A channel's devices agree, every interval, on a horizon: a line behind which every outcome is final, which every replica refuses the same late ops behind, and each device prunes its history behind ([architecture.md](architecture.md#horizons)). Its policy, set at the origin and changed with `PUT [channel]/horizons`:
+
+| Setting | Default | What it sets |
+|---|---|---|
+| `window_ms` | 48 hours | How far behind now a horizon's `as_of` sits: how long an op written offline may arrive late and still apply |
+| `interval_ms` | 1 hour | How often a device looks whether a horizon is due |
+| `min_ops` | 1000 | How many ops a horizon must cover that the last one did not |
+| `vote_period_ms` | 7 days | How far back from the last horizon the horizons counted for the electorate reach |
+| `vote_min_intervals` | 1 | In how many of those horizons a device's log must have grown for it to vote |
+| `vote_min_writers` | 3 | How many such devices there must be before the managers' devices vote instead |
+
+An op made before a horizon's `as_of` that its device's log holds past the horizon's cutline is refused, `410 BEHIND_HORIZON`, by the core, on every replica, whichever arrived first; it was written offline past the window. It never changes back. Only the device that made it lists it in `[@error]`, for its app to drop or re-issue.
+
+Not built: catching up from a snapshot; pruning p2panda's own store of the ops behind a horizon; telling the managers when no horizon can be minted; naming an always-on device as the initiator.
 
 ## Not yet defined
 

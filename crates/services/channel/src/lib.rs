@@ -31,6 +31,13 @@
 //! op would undo with them; the table of devices revoked here only refuses a
 //! second revocation.
 //!
+//! A channel's horizons (`horizons`): its origin sets the policy, none when
+//! it mints none, and starts the chain of horizons as its first link; a
+//! manager changes the policy (`PUT /horizons`). Any device records a horizon
+//! its electorate decided (`POST /horizon`), or an exclusion two thirds of
+//! its managers signed (`POST /exclusion`), which the checks in `horizons`
+//! accept or refuse alike on every replica, sealed channel or not.
+//!
 //! A channel's frame limit (`frame_ms`) is how long, at most, what a sync
 //! brings waits before the core applies it, a budget for how stale a
 //! device's view of the channel may get: set with the origin, or changed by a
@@ -38,11 +45,13 @@
 //! set, the core's default applies.
 
 pub mod calls;
+pub mod horizons;
 pub mod names;
 
 
 use carbondb_service_bindings::error::{Result, ServiceError, bad_request, conflict, forbidden, not_found, unknown};
 use carbondb_service_bindings::{Db, HandlerContext, Package, migrations, signature};
+use horizons::{Exclusion, Horizon, Policy};
 use carbondb_service_bindings::context::{Context, after, settle};
 use names::{slugify, unique_slug};
 use serde::{Deserialize, Serialize};
@@ -72,6 +81,8 @@ pub struct Origin {
   pub manage: Vec<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub frame_ms: Option<u64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub horizons: Option<Policy>,
 }
 
 // A channel's frame limit, as a manager sets it.
@@ -156,6 +167,9 @@ fn entry(context: Context) {
     }
     ("GET", "/members") => settle(&context, members(context.as_ref())),
     ("GET", "/invitations") => settle(&context, invitations(context.as_ref())),
+    ("GET", "/horizons") => settle(&context, horizon_state(context.as_ref())),
+    ("POST", "/horizon") => settle(&context, record_horizon(context.as_ref())),
+    ("POST", "/exclusion") => settle(&context, exclude(context.as_ref())),
     ("POST", "/leave") => leave(context),
     ("POST", "/revoke") => revoke(context),
     ("POST", _) | ("PUT", _) | ("DELETE", _) => managing(context, resource),
@@ -172,6 +186,10 @@ fn managing(context: Context, resource: String) {
     ("POST", "/seal") => settle(&context, seal(context.as_ref())),
     ("PUT", "/frame") => {
       let set = serde_json::from_value(context.input().clone()).map_err(Into::into).and_then(|FrameLimit { frame_ms }| set_frame(context.as_ref(), frame_ms));
+      settle(&context, set)
+    }
+    ("PUT", "/horizons") => {
+      let set = serde_json::from_value(context.input().clone()).map_err(Into::into).and_then(|policy| set_horizons(context.as_ref(), policy));
       settle(&context, set)
     }
     ("POST", "/ref") => {
@@ -199,15 +217,24 @@ fn json_column(row: &Value, column: &str) -> Result<Vec<String>> {
   Ok(serde_json::from_str(row[column].as_str().unwrap_or("[]"))?)
 }
 
-fn write_origin(db: &dyn Db, origin: Origin) -> Result<Value> {
-  if !db.get("SELECT 1 AS present FROM origin", &[])?.is_null() {
+// Write the origin, and start the horizon chain with it: its first link,
+// whose one head is the origin's device, under its author, so the managers'
+// devices vote on the first horizon.
+fn write_origin(context: &dyn HandlerContext, origin: Origin) -> Result<Value> {
+  if !context.get("SELECT 1 AS present FROM origin", &[])?.is_null() {
     return Err(conflict("A channel's origin is written once"));
   }
   origin.frame_ms.map(frame_limit).transpose()?;
-  db.run("INSERT INTO origin (one, kind, name, manage, frame_ms) VALUES (1, ?, ?, ?, ?)", &[json!(origin.kind), json!(origin.name), json!(origin.manage), json!(origin.frame_ms)])?;
+  let horizons = origin.horizons.clone().map(Policy::checked).transpose()?;
+  let policy = horizons.as_ref().map(|policy| json!(policy).to_string());
+  context.run("INSERT INTO origin (one, kind, name, manage, frame_ms, horizons) VALUES (1, ?, ?, ?, ?, ?)", &[json!(origin.kind), json!(origin.name), json!(origin.manage), json!(origin.frame_ms), json!(policy)])?;
   for identity in &origin.manage {
-    db.run("INSERT OR REPLACE INTO member (identity, access) VALUES (?, 'manage')", &[json!(identity)])?;
+    context.run("INSERT OR REPLACE INTO member (identity, access) VALUES (?, 'manage')", &[json!(identity)])?;
   }
+  let op = context.op().ok_or_else(|| bad_request("A channel's origin is an op"))?;
+  let heads = op.device.as_ref().map(|device| json!({device: {"identity": op.author, "seq": 0}})).unwrap_or_else(|| json!({}));
+  let link = [json!(op.hash), json!(op.time), json!(heads.to_string()), json!(json!(origin.manage).to_string())];
+  context.run("INSERT INTO horizon (hash, last_horizon, as_of, cutline, heads, stores, managers, electorate) VALUES (?, NULL, ?, '{}', ?, '{}', ?, '[]')", &link)?;
   Ok(json!(origin))
 }
 
@@ -217,7 +244,55 @@ fn origin(db: &dyn Db) -> Result<Origin> {
     return Err(not_found("This channel has no origin yet"));
   }
   let (kind, name) = (row["kind"].as_str().unwrap_or_default().to_string(), row["name"].as_str().unwrap_or_default().to_string());
-  Ok(Origin { kind, name, manage: json_column(&row, "manage")?, frame_ms: row["frame_ms"].as_u64() })
+  Ok(Origin { kind, name, manage: json_column(&row, "manage")?, frame_ms: row["frame_ms"].as_u64(), horizons: horizons::policy(db)? })
+}
+
+// Change the channel's horizon policy, or stop it minting horizons with none.
+fn set_horizons(db: &dyn Db, policy: Option<Policy>) -> Result<Value> {
+  let policy = policy.map(Policy::checked).transpose()?;
+  db.run("UPDATE origin SET horizons = ?", &[json!(policy.as_ref().map(|policy| json!(policy).to_string()))])?;
+  Ok(json!({"horizons": policy}))
+}
+
+// The channel's horizon policy and the last link of its chain.
+fn horizon_state(db: &dyn Db) -> Result<Value> {
+  let last = horizons::chain(db)?.pop();
+  Ok(json!({"policy": horizons::policy(db)?, "last": last.map(|link| json!({"hash": link.hash, "as_of": link.as_of, "electorate": link.electorate}))}))
+}
+
+// Record a horizon its electorate decided, after the chain's last link, and
+// the double signers its evidence shows, unless it does not hold.
+fn record_horizon(db: &dyn HandlerContext) -> Result<Value> {
+  let horizon: Horizon = serde_json::from_value(db.input().clone())?;
+  let policy = horizons::policy(db)?.ok_or_else(|| conflict("This channel mints no horizons"))?;
+  let chain = horizons::chain(db)?;
+  let last = chain.last().map(|link| link.hash.clone()).unwrap_or_default();
+  let (excluded, double_signers) = horizons::left_out(db, &last)?;
+  let found = horizons::double_signers(&horizon.proposal.evidence, &signature::all_verify)?;
+  let double_signed = double_signers.into_iter().chain(found.iter().cloned()).collect();
+  let electorate = horizons::check_horizon(&horizon, &chain, &policy, &excluded, &double_signed, &signature::all_verify)?;
+  for device in &found {
+    db.run("INSERT OR IGNORE INTO double_signer (device) VALUES (?)", &[json!(device)])?;
+  }
+  let proposal = &horizon.proposal;
+  let hash = proposal.hash();
+  let link = [json!(hash), json!(proposal.last_horizon), json!(proposal.as_of), json!(json!(proposal.cutline).to_string()), json!(json!(proposal.heads).to_string()), json!(json!(proposal.stores).to_string()), json!(json!(proposal.managers).to_string()), json!(json!(electorate).to_string())];
+  db.run("INSERT INTO horizon (hash, last_horizon, as_of, cutline, heads, stores, managers, electorate) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", &link)?;
+  Ok(json!({"horizon": hash, "electorate": electorate}))
+}
+
+// Record an exclusion two thirds of a decided horizon's managers signed: the
+// devices it takes out of the next electorate, and the horizons it undoes.
+fn exclude(db: &dyn HandlerContext) -> Result<Value> {
+  let exclusion: Exclusion = serde_json::from_value(db.input().clone())?;
+  let chain = horizons::chain(db)?;
+  horizons::check_exclusion(&exclusion, &chain, &signature::all_verify)?;
+  for device in &exclusion.devices {
+    db.run("INSERT OR IGNORE INTO exclusion (last_horizon, device) VALUES (?, ?)", &[json!(exclusion.last_horizon), json!(device)])?;
+  }
+  let undone = horizons::undone_by(&exclusion, &chain);
+  db.run("UPDATE horizon SET holds = 0 WHERE hash IN (SELECT value FROM json_each(?))", &[json!(json!(undone).to_string())])?;
+  Ok(json!({"excluded": exclusion.devices, "undone": undone}))
 }
 
 // A frame limit a channel may set: from 1 to `FRAME_MS_MAX` milliseconds.

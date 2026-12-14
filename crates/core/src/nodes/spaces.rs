@@ -230,12 +230,14 @@ impl Carbon {
     self.publish(space);
     self.converge_members(space);
     self.revoke_as_listed(space);
+    self.vote_on_horizons(space);
   }
 
   // Stop following a space's p2panda space, as when the `[@carbon]` op that
   // created it failed: its forwarding task ends with its acknowledgements,
   // and dropping its last handle closes p2panda's stream for it.
   pub(crate) fn unfollow(&self, space: &str) {
+    self.stop_voting(space);
     self.nodes.spaces.followed.borrow_mut().remove(space);
   }
 
