@@ -1,10 +1,10 @@
-# An app developer can run a Worker's D1 queries on CarbonDB unchanged
+# An app developer should be able to run a Worker's D1 queries on CarbonDB unchanged
 
 Status: backlog
 
 ## Why
 
-Services ported from Cloudflare Workers are written against D1: `env.DB.prepare(sql).bind(...).run()`, `first()`, `all()`, `raw()`, `batch()`, `exec()`, and a result carrying `meta.last_row_id`. A CarbonDB `sql` binding offers `run`, `get` and `all` instead, so a port has to rewrite every query. The [packages](../packages.md) plan already ports a Worker's `wrangler.toml`, and a JavaScript service keeps its D1 migration files; its queries are the missing piece.
+Services ported from Cloudflare Workers are written against D1: `env.DB.prepare(sql).bind(...).run()`, `first()`, `all()`, `raw()`, `batch()`, `exec()`, and a result carrying `meta.last_row_id`. A CarbonDB `sql` binding offers `run`, `get` and `all` instead, so a port has to rewrite every query. A JavaScript service keeps its D1 migration files, and the [packages](../packages.md#a-generator-ports-a-workers-wranglertoml) plan ports a Worker's `wrangler.toml`; its queries are the other missing piece.
 
 ## Already agreed
 

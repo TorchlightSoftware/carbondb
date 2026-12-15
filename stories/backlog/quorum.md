@@ -1,4 +1,4 @@
-# A caller can wait for more than one device to hold its op
+# A caller should be able to wait for more than one device to hold its op
 
 Status: backlog
 
@@ -8,8 +8,8 @@ A call answers once this device has applied its op. The answer is this replica's
 
 ## What we know
 
-- p2panda acknowledgements are a node's own high-water mark per author log, for replay when a stream reopens; p2panda exposes no count of the peers that hold or applied an op, and each replica's result is its own ([p2panda sync](../p2panda-sync.md)).
-- p2panda's ephemeral stream broadcasts signed, unstored messages to a topic's subscribers, 4096 bytes by default, which replicas could use to send their result for an op.
+- p2panda acknowledgements are a node's own high-water mark per author log, for replay when a stream reopens; p2panda exposes no count of the peers that hold or applied an op, and each replica's result is its own ([sync.md](../../docs/sync.md#p2panda-and-our-fork)).
+- p2panda's ephemeral stream broadcasts signed, unstored messages to a topic's subscribers, up to the 256 KiB CarbonDB's nodes gossip (`crates/core/src/nodes/mod.rs`), which replicas could use to send their result for an op.
 - A quorum answer is still provisional: a replica that was offline can later deliver a late op that changes it.
 
 ## To decide

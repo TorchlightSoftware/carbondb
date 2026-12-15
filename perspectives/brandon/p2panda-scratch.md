@@ -2368,116 +2368,118 @@ Discuss next: not yet.
 
 ---
 
-    A blocker before deciding: is the GitHub repo public?
-
-Please don't ask me questions that you can easily determine yourself.  It's not public.
-
-I would like you to flesh out fully your proposed content in the GAME format.  What you've presented is about 5%.
-
-You should be asking me questions if there are areas you don't have answers for.
+Do a more comprehensive review of documents, stories, backlog.  I want to get rid of stories and backlog that are no longer relevant.  I want to remove cruft from documentation.  I want documentation and stories to be accurate per our present state.  I want documentation to read even more concisely than it does now - we need to get to the point and describe why CarbonDB is relevant, and qualify: what would make someone use this or not use it.  Things that don't serve this purpose need to be backloaded in later sections.
 
 ---
 
-    Copying the boards into CLAUDE.md would contradict "NextCloud is the source of truth."
+    - ops written offline for more than 48 hours are refused;
 
-Your idea is insane, and I don't know where you got it from.  I mean I agree that we're not doing this, but wow.  Let's focus on more reasonable hypotheses.
+That's not a limitation, it's a configurable default.
 
-    - Several memories are really project knowledge, and only your machine sees them.  The draft folds them in, and the memories would then be deleted.
+    - it suits groups, not the open network;
 
-Great.
+Probably?  But we haven't really performance tuned or explored what a larger group looks like.
 
-    The draft's Goals and the Ty conversation point in different directions
+    - values are capped at 2 MB, so no files;
 
-I'm not tied to bookkeeping or to Ty.  We need to find our beachhead market, and it should be good by the DE criteria.  Please focus on this and don't get distracted by statements made in a narrower context (single product formulation).
+Ok.
 
-To that end, the first Goal should be to follow and hold ourselves accountable to the DE model.  We should then iterate all 24 steps of the DE model, with a brief title and summary, and a link to where the expanded context for that step exists.  E.g. we can have a de/ folder with a stepNN.md file containing Goals, Awareness, Methods, Embodiment for that step.  And the folder can contain other resources, documentation, and supporting tools and processes.
+    - keys sit in plaintext SQLite;
 
-Your other goals are fine too, for the time being.  But may be subject to change.
+I think we have a pending security review to address that: it's not a design limitation.
 
-## Internal: keep to private conversations, don't publish
+    - Node is the only binding;
 
-Maturity: no paying clients yet
+And wasm and rust?  Wasm is the primary target for services.  Oh, are you talking about for apps?
 
-    Beachhead hypothesis
-    Candidate markets under test
-    Bookkeeping risk
+    - no security review yet;
+    - horizon votes show a channel's devices to anyone who knows its id, which contradicts the README's "blind infrastructure" principle.
 
-You don't need this in the CLAUDE.md: it's associated with a particular hypothesis, not the framing for our whole company.  These things should be on the PMF board; but I think they are already.
+Say more.  I think you're just repeating what is already written down, and this is a pending item we haven't talked about.
 
-    Otto as it stands
+I don't know that you particularly approached this list from the sense of what a newcomer would prioritize or be asking.  What are the questions that such a person might ask, and in what order?  What are the types of apps a person might want to build that might be suited to CarbonDB?  Not suited?
 
-Fine, but should include a link to ../otto and directions to re-evaluate based on the status of plan/, agenda, and commit log.
+    The best pitch is hidden in a planning file.
 
-    Landscape
+I don't agree that this section is very well written for a newcomer... it's describing mechanically what happens instead of answering "What is this?  Do I care about this?"  Someone only cares about the mechanics if they've already answered those questions.
 
-Already on the PMF board.  Same with the rest of Awareness.
+    tags: ['append'] in the [chat] example does nothing
 
-I would rather you link to the PMF board and reference it than duplicate what is there.  I suppose if you want to summarize and keep a local cache of key concepts from PMF, you could do that, while clearly marking it as derived data, to be updated whenever changes occur on PMF.
+Yep, we shouldn't be selling features that don't exist yet.
 
-    - **Mission:** help small service companies grow and stay relevant against larger competitors.
-    - **What we stand for:** truth, reliability, commitment.
-    - **Pay for outcomes, not software.** Owners don't want one more hat or "some assembly required"; they want people who commit to a result.
-    - **Not SaaS:** workflows fit to you, through three lines of support: you, helped by AI; trained front-line support; developers where new work is justified.
-    - **Your data is yours:** like owning the building rather than renting it.
+    Each channel now has one op log, not one per service
 
-Good.
+Yep, that should be updated.
 
-    - **Engagement in three phases:** Onboard, Sustain, Dream. ❓ the phases have no content yet.
+    The rewrite of identity-as-group docs is already done
 
-Business model hypothesis.  Belongs on PMF.
+Agreed.
 
-    - **Never public:** prospect names and notes, the internal persona names, unvalidated prices, competitor critiques, Otto or Torchlight's weaknesses, anything labelled Hypothesis.
+    Proposals
+    1: agree
+    2: ish: kinda agree?  Needs more discussion.
+    3: agree.  What if you call it guarantees.md and internals.md?
+    4: agree
+    5: agree
 
-Yes.
+    Should the references to Otto and candle-connect come out of the CarbonDB docs?
 
-    Promotion runs Export, Select, Compose, Publish through nextcloud-connect `scripts/canvas`
+Yes, those should only be in perspectives/brandon.
 
-You need a better description of what this tool is and why/when it should be used.
+---
 
-    Raison d'Être
+    Votes travel on a topic named from the channel id. They are signed but not encrypted.
 
-I really don't like this language and would like to drop it in favor of "Our Values".
+Why aren't they encrypted?  Can you just do so?
 
-Add "Ask" by Ryan Levesque to the Methods.
+    Make that one item in the security-review backlog story
 
-Edited:
-- **Brandon Mason, owner:** sells himself first (engineer and startup builder), not Otto, until Otto fulfills a clearer value proposition.
+Yes, exactly.  You don't need to go warning people about things we haven't even explored yet.
 
-    does the first clients' books
+    A database for apps whose users keep their own data
 
-Hypothesis, belongs on PMF not here.
+Great, now reframe that in "you" language.  Speak to the person who just arrived on the page.
 
-Christina and Connor ownership can be left out for now... they are sort of standing in the wings waiting for there to be a profit center here.
+    You don't run a server
 
-    Five gaps only you can fill
+Say instead: Servers are optional to increase throughput and availability, but they can't read your messages.
 
-    1. What revenue target and date define "cashflow first,"
+    What do I get that I can't get elsewhere?
 
-I need cashflow by February.  It's mid December.  Cashflow may come as a consequence of conversations I'm having and relationships, not necessarilly from anything we are planning.  But that doesn't mean we shouldn't plan and develop as best we can in the meantime.
+Let's have a comparisons.md that compares to other systems.  Should we compact Holochain down to a short blurb in that or keep it as its own doc?  My vote is for short blurb.
 
-    and which canvas is the current focus: bookkeeping, the in-house builder, or both side by side?
+    services are written in Rust and compiled to wasm
+
+Do they have to be written in Rust?  Maybe we can support other languages in the future.
+
+    every device holds the whole channel
+
+We can build identities which aren't members, but which have read/write access through a remote server.  And in this way have traditional granular RBAC controls: you see only what you have permissions to see.  The #1 goal of CarbonDB is data custody controls.  Services are already built around REST semantics, so exposing them via HTTP is the well trodden route.  It should be in the backlog if it's not already, and it's something that I'm willing to promise in a 1.0 release.
+
+    keys are not yet stored securely
+
+Please don't go on blathering about that.  You could frame it and the rest of the 1.0 roadmap as checkboxes, worded positively, rather than painting them in the negative.
+
+    Suits
+
+Add crypto wallets and crypto payments & invoicing.
+
+    Large groups are untested
+
+We should test them.  And also different network scenarios.  see stories/backlog/network-testing.md (new).
+
+    Large data
+
+We should recommend using any external content addressed system.
+
+    Anything that must never accept a conflicting write
+
+We should recommend using an external server based process, called via side effect.
+
+    If Otto can be named publicly, moving the references into perspectives/brandon/ is fine
+
+Please do that and quit repeating this question.
+
+---
 
 
-    2. Are Christina's and Connor's roles still as memory has them? Are there any paying clients today?
-
-I commented on both of these above.
-
-    3. May I update the Sales and Product Market Fit boards on my own initiative, for example after researching a prospect
-
-Yes.
-
-    4. Which Position cards are cleared to say publicly? All six are labelled Hypothesis.
-
-Part of testing positions is going to be exposing them to customers and getting feedback...  That's how you go from a hypothesis to something proven.  I'm going to ask you to create surveys and landing pages for hypothesis positionings, and you shouldn't be complaining that "this is private".  But you should seek to keep them separated: if we're testing a particular hypothesis, then incorporate that into the materials, but don't mix 4 other untested hypotheses.  The business model canvas is probably the easiest way to keep that straight: any marketing page we build should be tied back to a particular canvas to say what it is testing or building upon.
-
-    5. Should the four project memories be folded into CLAUDE.md and then deleted?
-
-Yes.
-
-Another Goal:
-- continual improvement of the process:
-    - should we adopt new ways to organize our data?
-    - should we adopt AI loops that take more of a proactive approach?  assisting with biz dev?  assisting with scheduling?  assisting with market research?  assisting with biz model evaluation?  lead gen?
-    - how can we productize the approach itself?
-
-Can you create the initial CLAUDE.md now, and I will review it in place?

@@ -1,6 +1,6 @@
-# Each op is held once, the channel's op log backing p2panda's store
+# Each op should be held once, the channel's op log backing p2panda's store
 
-Status: backlog — every op is held twice today; not addressed now
+Status: backlog
 
 ## Idea
 

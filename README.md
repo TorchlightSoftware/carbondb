@@ -1,44 +1,26 @@
 # CarbonDB
 
-A foundation in Rust for local-first applications that people own: identity, storage, communication and state synchronization in one core, with chat and a crypto wallet as the first use cases, and a device constellation so one person can use the same identity across many devices.
+A database for p2p apps that care about data custody and privacy.
 
-## Why
+## Guarantees
 
-Decentralized programming is hard, and economic incentives keep leading us back to centralized services "for now". "for now" becomes "forever". The platforms that try to change this either do too little: leaving peer discovery, sync and device management for every developer to rebuild; or bundle so much runtime and domain language that they become difficult to adopt and apply to diverse use cases.
+- **REST and SQL.** You write REST-compatible services that talk to SQLite. SQL transactional semantics are available across all services running in a channel. This allows traditional RBAC and business logic to be applied.
+- **Your backend runs on your users' devices.** Devices sync peer to peer and encrypted end to end. Servers are optional to increase throughput and availability, but they can't read your data.
+- **Your rules hold everywhere.** Every replica applies the same writes in the same order, re-running your handlers, so they reach the same state, offline included.
+- **Explicit side effects.** Service code is executed in a WASM sandbox; all side effects are declared up front  Each runs once, and only its result is synchronized to peers.
 
-CarbonDB is an experiment in creating a general purpose framework for applications that prefer local-first state and personal data custody.
+## Our purpose
 
-## Goals
+- To make p2p apps as easy and familiar to build as traditional client/server software.
+- To promote free speech, personal autonomy, and private custody of data.
+- To promote an economic model that serves the individual rather than selling their attention and data to the highest bidder.
 
-- **Device constellation.** One identity across many devices, with Keybase's ergonomics: add a new device by scanning a QR code on one you already have, revoke a lost device, and recover with a paper key.
-- **Chat.** End-to-end encrypted conversations between identities, where every member sees the same messages and conversations keep working while any one member's phone is offline.
-- **Crypto wallet.** The core supplies identity, consent and communication; custody and transactions use the correct primitives for each currency rather than a ledger of our own.
-- **Rust core, thin clients.** Identity, storage, communication and sync are written in Rust, with UI bindings for Flutter and Vue.js first. For the browser, the core runs as WebAssembly or behind a desktop shell.
+## Code
 
-## Principles
-
-- **Local first.** Applications read and write to local SQLite; peer synchronization happens inside CarbonDB.
-- **Consent.** Data is shared only with the people and devices a user chooses, and the user approves access, updates and transfers. Keys stay behind a boundary that asks before signing.
-- **No owner, no single source of truth.** Shared data is the merge of signed logs from each writer, converging by the same rules on every device.
-- **Blind infrastructure.** Applications are E2E encrypted: untrusted cloud infrastructure serves as blind relays.
-- **Portable services.** The framework was designed to be maximally compatible with REST and SQL, to ease transition and provide a familiar paradigm.
-
-## Status
-
-**See [docs/architecture.md](docs/architecture.md):** for an overview of current architecture.  This should be considered draft phase: currently considering whether the API ergonomics are correct, and whether the state synchronization and database guarantees are correct.
-
-### What a CarbonDB service looks like
-
-- a package: a WebAssembly component carrying its `service.toml`, built from Rust or JavaScript
-- a `setup` that sets up its tables
-- handlers keyed by [service key](https://www.npmjs.com/package/@tlsft/service-key): close to REST but decoupled from the transport layer
-- handlers perform SQLite queries and return JSON
-
-Example service call from [packages/services/chat/src/index.js](packages/services/chat/src/index.js#L43-L51):
+A service is a WebAssembly component built from Rust or JavaScript: a `setup` that makes its tables, and handlers keyed by [service key](https://www.npmjs.com/package/@tlsft/service-key) that run SQLite queries and return JSON. A call from the `[chat]` service in [packages/services/chat/src/index.js](packages/services/chat/src/index.js):
 
 ```js
 'POST [chat]/messages': {
-  tags: ['append'],
   handler: ({input, op, env: {db}}) => {
     const {text} = parse(MessageInput, input)
     const id = op.id()
@@ -48,70 +30,74 @@ Example service call from [packages/services/chat/src/index.js](packages/service
 },
 ```
 
-### What app code looks like:
-
-From [packages/services/chat/test/chat.test.js](packages/services/chat/test/chat.test.js#L20-L35):
+An app calls it on a channel, and watches what it reads ([the full setup](packages/services/chat/test/chat.test.js)):
 
 ```js
-async function start(config) {
-  const carbon = await configure(config)
-  carbon.services.add('chat', component)
-  const identities = await carbon.call('GET [@carbon]/identities')
-  const known = identities.some((identity) => identity.slug === 'app')
-  if (known) {
-    return carbon.ref('identity:app').ref('personal:app').ref('channel:lobby')
-  } else {
-    await carbon.call('POST [@carbon]/identity', {slug: 'app', device: 'server'})
-    const personal = carbon.ref('identity:app').ref('personal:app')
-    await personal.call('POST [@carbon]/channel', {name: 'Lobby'})
-    const lobby = personal.ref('channel:lobby')
-    await lobby.call('POST [@carbon]/services', {name: 'chat'})
-    return lobby
-  }
-}
+await lobby.call('POST [chat]/messages', {text: 'hello'})
+lobby.watch('GET [chat]/messages', render)
 ```
 
-The app then calls the channel's service, `lobby.call('POST [chat]/messages', {text: 'hello'})`, and watches it, `lobby.watch('GET [chat]/messages', render)`.
+## Is it right for you?
 
-### Features on single-node:
+We're looking for entheusiasts in the decentralized/p2p space who care about personal autonomy, privacy, and censorship resistant tools.  If that's you:
 
- - create cryptographic identities KeyBase style, each founded with its first device; more devices join over p2panda (below)
- - secret keys stay on device and are never transmitted over the network
- - an identity's own channel, shared only by its devices, and its "personal channel" for apps and data
- - channels for organizations, or friends & family, nested for teams and departments
- - each service in its own SQLite file with its op log: oplog sync, rewind, playback (CRDT semantics)
- - services call each other by message, through `call` or `callsync`; effects are made once and replayed after
- - every service a WebAssembly component on the core's own thread: the builtins in Rust, [chat] in JavaScript.
- - `fetch` for services over `wasi:http`, each request recorded as an effect.
- - each service starts before it answers: its package compiled off the core's thread and kept on disk, its setup, and an optional health check, bounded by a startup timeout; calls wait for it.
- - each call does as much work as its service's quota allows, counted the same on every device, so no clock decides an op; only side effects are timed.
+- Please join our [Signal Chat](https://signal.group/#CjQKIACgKLa3LVwTbQhXnqITifbLykFn0E2bYGvAfNEQNuisEhB9N-TvaQxxUlSmgTy-pnhB) and tell us why you're interested in CarbonDB, and how we can support your goals and needs.
+- Please take it for a spin, see if it's appropriate for the kinds of apps you want to build.
+- We welcome feedback, pull requests, and links to apps you've built!
+- Introductions to funding, partnerships, and companies and communities who find this work valuable.
+- Anyone who wants to organize events, work on marketing & promotion, or hack on the code with us.
 
-The interface is in [packages/carbondb/README.md](packages/carbondb/README.md); how it works, in [docs/](docs/).
+This is the early phase of CarbonDB: we're still working out the API footprint, running through performance testing, and making sure it fulfills its core promises.  **Please don't build put sensitive production data in CarbonDB until we are further along in our quality testing.**
 
-### Features using p2panda:
+**CarbonDB is not designed for:**
 
- - each identity runs a p2panda node on its device key; each channel is a p2panda space, and its ops travel with their recorded effects
- - each identity publishes the devices that act for it in its list, a signed p2panda stream anyone who knows the identity can read, like a Keybase sigchain: its id is the identity's, and each device is listed by one already listed
- - a second device joins an identity by a code: it asks and a device already in scans its code to welcome it, or a device already in invites it; then it loads the identity's channels and services and syncs them
- - an identity joins another's channel the same two ways, by invitation or by request; a manager's device adds each member's devices as their list names them, new ones included
- - every received op is checked before it is logged, its device against its identity's list; what fails is kept as evidence and never applied
+- **Large files.** A value is at most 2 MB, and every member device holds its channel's data. For large files, consider keeping them in a content-addressed store and putting the hash in a CarbonDB row.  We may add further support for blobs as the system evolves.
+- **A write that must never conflict,** such as a seat booking or the last item in stock. These writes should still be hosted on traditional server software. Writes in CarbonDB happen optimistically, and a write can fail after merging changes, such as when a manager has revoked your position but wasn't online to sync it at the time.
+- **Big Data** This is not an efficient or desirable architecture for aggregating a billion customers into a single store, or running machine learning algorithms on them.
+- **Character-level co-editing of text.** A text focused CRDT such as Yjs or Automerge fits that better; see [how CarbonDB compares](docs/comparisons.md).
 
-### Development
+**One trade-off to set per channel:** a channel's window (48 hours by default) is how late a write made offline may arrive and still apply. A longer window serves devices that stay offline longer, and keeps more history before it's pruned.
+
+## Road to 1.0
+
+- [x] Identities that span devices: add a device by scanning a code from one you already have, and revoke a lost one.
+- [x] Channels shared between identities, by invitation or by request, each member at an access level (pull, read, write or manage), with revocation and sealing.
+- [x] Services written in Rust or JavaScript, run as WebAssembly components on every member's device.
+- [x] Every replica applies the same ops in the same order and reaches the same state, rewinding when a late op arrives.
+- [x] Effects (`call`, `callsync`, `fetch`) made once and replayed, and watches that re-run a read when what it read changes.
+- [x] History kept bounded: horizons, snapshots and pruning.
+- [x] Sync over [p2panda](https://p2panda.org), and Node bindings for apps.
+- [ ] HTTP access for identities outside a channel, each seeing what its roles allow ([remote access](stories/backlog/remote-access.md)).
+- [ ] Keys kept in each platform's secure storage.
+- [ ] An independent security review.
+- [ ] Larger groups and harsh networks measured ([network testing](stories/backlog/network-testing.md)).
+- [ ] More app bindings: the browser and mobile.
+
+The API may still change before 1.0, and each release before it starts from fresh data.
+
+## Learn more
+
+- [docs/guarantees.md](docs/guarantees.md): what your services can rely on, and the rules they follow.
+- [packages/carbondb/README.md](packages/carbondb/README.md): the JavaScript API apps use.
+- [docs/services.md](docs/services.md): every builtin call, and the settings of a channel.
+- [docs/wasm-services.md](docs/wasm-services.md) and [docs/lifecycle.md](docs/lifecycle.md): building a service, and how it is registered, started and bounded.
+- [docs/comparisons.md](docs/comparisons.md): CarbonDB beside Firebase, PowerSync, Automerge, Holochain and p2panda.
+- [docs/internals.md](docs/internals.md) and [docs/sync.md](docs/sync.md): how replicas order, rewind and prune ops, and how ops travel over p2panda.
+- [docs/TERMS.md](docs/TERMS.md): the glossary.
+
+## Development
 
 `npm test` runs everything: the Rust tests, a native build, the JS services built into components, and the JS and end-to-end tests. It needs Rust and Node 22. After changing a builtin service, ServiceBindings or the `[chat]` package, `scripts/build-components` rebuilds the committed components; it needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`), and Node to rebuild `[chat]`.
 
 ## Repository
 
-- [perspectives/brandon/components/](perspectives/brandon/components/README.md): one file per architectural component (identity, device constellation, contacts, private communication, blind relay nodes, state synchronization, storage, wallet, client platform, service calls), with what is agreed and what is open.
-- [perspectives/brandon/platforms/](perspectives/brandon/platforms/README.md): evaluations of the candidate platforms and the feature matrix.
-- [docs/](docs/): how what is built works: [architecture.md](docs/architecture.md), the entry point: channels and services, refs, access and identities, the shared order, rewind, effects, `call` and `callsync`, and access and revocations; [services.md](docs/services.md), every builtin call; [lifecycle.md](docs/lifecycle.md), registering, starting, quotas and timeouts; [sync.md](docs/sync.md), carrying ops over p2panda, discovery, lists and joining; [wasm-services.md](docs/wasm-services.md), services as WebAssembly components; [holochain.md](docs/holochain.md), how CarbonDB compares to Holochain; [wal-vs-changesets.md](docs/wal-vs-changesets.md), why consistent reads rebuild rows from changesets.
-- [stories/](stories/README.md): what a person cannot do yet, the design still to build, and the backlog.
-- [crates/core/](crates/core/): the `carbondb` crate, the Rust core: `calls/`, the one path every call takes, the deadline of a call another service makes, and watches; `channels/`, each channel's one log and the store of each service it names, with its own SQLite file, and their lifecycle; `ops/`, applying ops in the shared order, rewind and effects; `wasm/`, the host every service runs on; `app/`, how an app reaches the core, on a thread of its own; and `services/`, the registry and `[@carbon]`, the part of the core that answers as a local service. The builtins it embeds are committed in `builtins/`.
-- [crates/service-bindings/](crates/service-bindings/): ServiceBindings, the toolkit a Rust service builds with: the `carbondb:service` WIT world every service exports; the API footprint a service exposes, its `setup`, entry point and the handler context each call receives; with its `guest` feature, exporting a Rust service as a component; an opt-in helper that applies D1-style migrations; the content hash every replica agrees on; and `carbondb-package`, which embeds a `service.toml` in a component.
-- [crates/services/](crates/services/): the builtin services `[channel]`, `[identity]` and `[list]`, each a crate with its own `service.toml`, migrations and source, written against ServiceBindings alone and built as components by [scripts/build-components](scripts/build-components); and `[probe]`, a component the core's tests run.
+- [crates/core/](crates/core/): the `carbondb` crate, the Rust core: `calls/` (the one path every call takes, deadlines, watches), `channels/` (each channel's one log and its services' stores), `ops/` (the shared order, rewind, effects, horizons, pruning), `store/` and `sql/` (SQLite), `nodes/` (p2panda), `wasm/` (the host every service runs on), `app/` (how an app reaches the core), and `services/` (the registry, `[@carbon]` and `[@error]`). The builtins it embeds are committed in `builtins/`.
+- [crates/service-bindings/](crates/service-bindings/): ServiceBindings, the toolkit a Rust service builds with, and the `carbondb:service` WIT world every service exports.
+- [crates/services/](crates/services/): the builtin services `[channel]`, `[identity]` and `[list]`, built as components by [scripts/build-components](scripts/build-components).
 - [crates/node/](crates/node/): the core's Node bindings, through napi-rs.
 - [packages/carbondb/](packages/carbondb/README.md): `carbondb`, the JS runtime apps use.
-- [packages/services/chat/](packages/services/chat/): `@tlsft/carbondb-svc-chat`, the [chat] service.
+- [packages/services/chat/](packages/services/chat/): `@tlsft/carbondb-svc-chat`, the `[chat]` service.
+- [docs/](docs/): how what is built works. [stories/](stories/): what comes next, one file per story; [stories/backlog/](stories/backlog/) for later.
 - [perspectives/](perspectives/): reviews and position notes from contributors.
 
 Terminology follows the [Vision for Decentralized Web](https://github.com/bitmage/vision-for-decentralized-web) wiki.

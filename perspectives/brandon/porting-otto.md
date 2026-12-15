@@ -41,6 +41,18 @@ Otto's `Service.fetch(request, ctx)` in `core/candle-service/src/service.ts` is 
 
 To explore: a JavaScript service runs in QuickJS inside a WebAssembly component, not in Node. It has no Node built-ins (`http`, `undici`, `node:crypto`, `Buffer`, streams) and no web APIs of its own (`URL`, `TextEncoder`, `Request`), only the globals `carbondb/service` installs: `console`, `fetch` with small `Headers` and `Response`, and `Math.random` drawn from the op. Workers run on V8 with web APIs and partial Node compatibility, so each Otto service needs an audit of what it imports, directly and through its dependencies, and of which gaps `carbondb/service` should fill, which should be bundled shims, and which code must change.
 
+## Errors after sync
+
+An Otto developer should hear of a write that failed after sync in the form Otto already uses (a failed request, an error handler), rather than only by watching `[@error]`; the CarbonDB side is [rejected after merge](../../stories/backlog/rejected-after-merge.md).
+
+## Porting notes
+
+- A channel takes the place of Otto's service registry: Otto maps each name to a host, and a channel maps each `[name]` to a service, reached over p2p instead of HTTP.
+- Models written the traditional way work with last-writer-wins from the shared order, and schema metadata can optimize them, so adoption is progressive.
+- A runtime that builds queries from data, as candle-db does, can narrow read sets to rows and derive ids and timestamps from the op.
+- MicroQL keeps no state across runs beyond caching: services own persistence, and MicroQL can use guarantees they make but does not supply them.
+- Dash Chat is a working precedent for chat on p2panda, with message, edit, delete and reply ops, receiver validation and a store-and-forward mailbox server.
+
 ## Offline cutoffs
 
 Otto's `audit.ts` had a 90-day drop window measured by the receiver's clock. Clocks differ between replicas, so on CarbonDB that window would make them disagree about which ops to refuse.

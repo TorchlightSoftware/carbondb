@@ -11,7 +11,7 @@
 //! row by its whole key (`sql::lookup`), which is refused the same on every
 //! replica otherwise; it then runs unchanged on the store's scratch
 //! connection, against that row alone (`store::scratch`). Why rows are
-//! rebuilt rather than read from a kept WAL: docs/wal-vs-changesets.md.
+//! rebuilt rather than read from a kept WAL: docs/decisions/wal-vs-changesets.md.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;

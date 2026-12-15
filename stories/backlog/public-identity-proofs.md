@@ -1,4 +1,4 @@
-# Anyone can verify an identity's public proofs
+# Anyone should be able to verify an identity's public proofs
 
 Status: backlog
 

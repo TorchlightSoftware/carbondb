@@ -68,3 +68,59 @@ Reviewing docs/architecture.md:
 5) Side effects probably deserve their own section in the document.
 
 Removing a member, leaving and revoking a device
+
+---
+
+I deleted stories/README.md.  It's just duplicating the stories themselves and creating a maintenance burden for us whenever they change.  It doesn't add enough value to justify existing in this form.
+
+    Agreed, to build
+
+Just say TODO.
+
+    │ No one is told when no horizon  │ Managers hear when a voting round │
+    │ can be minted                   │  stalls                           │
+
+That's good, but I'd like you to use "should" language and point to the desired state.
+
+---
+
+    An endpoint that always answers 503 isn't a feature yet
+
+Link to the story instead.
+
+    To serve a channel over HTTP today, write an adapter
+
+Again, link to the story which will describe how we will do this properly.  Don't describe workarounds for a situation that is rapidly evolving.  You're just wasting your time and creating more text that needs to then be updated.
+
+I agree with everything else.  Give it another edit round.
+
+---
+
+    1. A one-line definition, then a quick start
+
+A database for p2p apps that care about data custody and privacy.
+
+    2. Guarantees
+
+Do this second.
+
+    3. Code
+
+Do this third.
+
+---
+
+Here, use this:
+
+Guarantees
+
+- You write REST-compatible services that talk to SQLite.  SQL transactional semantics are available across all services running in a channel.  This allows traditional RBAC and business logic to be applied.
+- Your backend runs on your users' devices.  Devices sync peer to peer and encrypted end to end. Servers are optional to increase throughput and availability, but they can't read your data.
+- Your rules hold everywhere. Every replica applies the same writes in the same order, re-running your handlers, so they reach the same state, offline included.
+- Explicit Side Effects: Service code is executed in a WASM sandbox; all side effects must be declared up front.  They run once and only the result is synchronized to peers.
+
+Our Purpose
+
+- To make p2p apps as easy and familiar to build as traditional client/server software
+- To promote free speech, personal autonomy, and private custody of data
+- To promote an economic model that serves the individual rather than selling their attention and data to the highest bidder

@@ -1,4 +1,4 @@
-# Effects made outside an op's transaction, by replay
+# Effects should be made outside an op's transaction, by replay
 
 Status: backlog — a spike, to measure before deciding
 

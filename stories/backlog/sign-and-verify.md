@@ -1,4 +1,4 @@
-# An app can sign a message as an identity and verify one
+# An app should be able to sign a message as an identity and verify one
 
 Status: backlog
 
@@ -19,4 +19,4 @@ Signing needs this device's private key, which only the system database holds, s
 
 ## Related
 
-- [Anyone can verify an identity's devices and public proofs](public-identity-proofs.md)
+- [Anyone can verify an identity's public proofs](public-identity-proofs.md)

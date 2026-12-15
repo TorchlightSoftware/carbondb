@@ -74,7 +74,7 @@ use crate::services::error::{By, Noted};
 use crate::channels::service::{CaughtUp, RunState, ServiceStore};
 use crate::store::{Store, tables_read};
 use crate::store::changeset::tables;
-use crate::calls::watch::{StoreTable, WatchId};
+use crate::calls::watch::{StoreTable, WatchId, owed_once};
 use crate::ops::pointers::Pointer;
 use crate::ops::reads::{self, Reading};
 use crate::store::changeset::Row;
@@ -322,7 +322,7 @@ impl Carbon {
         if let Err(failure) = self.reread(space, &[(place_of(op), ran.sets.write_set.iter().cloned().collect())]) {
           return self.stop(space, failure);
         }
-        let settled = settled.map(|settled| Settled { watches: [self.committed(&space.id, &settled.tables).as_slice(), &noted, effects.owed()].concat(), ..settled });
+        let settled = settled.map(|settled| Settled { watches: owed_once(&[self.committed(&space.id, &settled.tables).as_slice(), &noted, effects.owed()]), ..settled });
         space.answer(&op.hash, settled);
       }
       Err(failure) => self.stop(space, failure),

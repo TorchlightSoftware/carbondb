@@ -88,7 +88,7 @@ impl Manifest {
   pub fn parse(text: &str) -> Result<Manifest, String> {
     let manifest: Manifest = toml::from_str(text).map_err(|error| format!("Malformed service.toml: {error}"))?;
     if manifest.sql.len() > 1 {
-      return Err("A service declares at most one sql binding, since its tables, op log and results share one file".into());
+      return Err("A service declares at most one sql binding, since its store is one SQLite file holding its tables beside the pointers to its ops and their results".into());
     }
     if let Some(name) = manifest.calls.iter().find(|name| name.is_empty() || name.starts_with('@') || name.contains(['[', ']', '/'])) {
       return Err(format!("A service calls other services by the names a channel gives them, such as \"roles\", not \"{name}\"; `[@carbon]` needs no naming"));

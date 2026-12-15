@@ -51,6 +51,12 @@ pub type RunStateListener = Rc<dyn Fn(&RunState)>;
 // A call from the app waiting for the watches its commit owes a run.
 type Waiting = Box<dyn FnOnce()>;
 
+// The watches one call's commits owe a run, each once: its own commit and
+// those of its `call` effects are in one channel, so they may owe the same.
+pub(crate) fn owed_once(owed: &[&[WatchId]]) -> Vec<WatchId> {
+  owed.concat().into_iter().collect::<BTreeSet<_>>().into_iter().collect()
+}
+
 // A table in a service's store: the store's id, and the table's name there.
 pub type StoreTable = (String, String);
 

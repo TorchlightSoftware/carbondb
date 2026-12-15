@@ -1,4 +1,4 @@
-# An iOS user runs the app's shipped services at native speed
+# An iOS user should run the app's shipped services at native speed
 
 Status: backlog
 
