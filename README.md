@@ -39,7 +39,7 @@ lobby.watch('GET [chat]/messages', render)
 
 ## Is it right for you?
 
-We're looking for entheusiasts in the decentralized/p2p space who care about personal autonomy, privacy, and censorship resistant tools.  If that's you:
+We're looking for enthusiasts in the decentralized/p2p space who care about personal autonomy, privacy, and censorship resistant tools.  If that's you:
 
 - Please join our [Signal Chat](https://signal.group/#CjQKIACgKLa3LVwTbQhXnqITifbLykFn0E2bYGvAfNEQNuisEhB9N-TvaQxxUlSmgTy-pnhB) and tell us why you're interested in CarbonDB, and how we can support your goals and needs.
 - Please take it for a spin, see if it's appropriate for the kinds of apps you want to build.
