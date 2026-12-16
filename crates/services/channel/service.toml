@@ -16,3 +16,13 @@ timeout = 2000
 
 [effects.accept]
 timeout = 2000
+
+# Ending an invitation or a request stops listening on its topic; revoking
+# records a revocation; managing adds managers to the channel's space.
+[effects.uninvite]
+
+[effects.unrequest]
+
+[effects.revoke]
+
+[effects.manage]

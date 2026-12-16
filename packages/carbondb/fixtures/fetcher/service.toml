@@ -2,3 +2,5 @@ name = "fetcher"
 
 [[sql]]
 binding = "db"
+
+[effects.fetch]

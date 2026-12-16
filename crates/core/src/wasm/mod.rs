@@ -40,7 +40,7 @@ use wasmtime::component::InstancePre;
 use crate::error::{Result, ServiceError, bad_request, internal};
 use crate::calls::service_call::ServiceCall;
 use crate::services::quota::{Account, Quota};
-use crate::services::{Service, Setup, Timeouts, startup_timeout};
+use crate::services::{Effects, Service, Setup, Timeouts, startup_timeout};
 use crate::{Db, HandlerContext};
 use compile::{ENGINE, block_on, compiled};
 use host::{Running, Turn};
@@ -92,6 +92,7 @@ impl Package {
       binding: package.manifest.binding().map(str::to_string),
       quota: Quota::of(package.manifest.quota),
       calls: package.manifest.calls.clone(),
+      effects: Effects::Declared(package.manifest.effects_declared()),
       timeouts: Timeouts::of(package.manifest.effect_timeouts()),
       always: package.manifest.replicated_always(),
       health: package.manifest.health.clone(),

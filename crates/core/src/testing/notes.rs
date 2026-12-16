@@ -15,6 +15,7 @@
 //!   {"callsync": "GET [notes]/run", ..}            the same through `callsync`
 //!   {"call": .., "catch": true}                    either, adding a failure's status instead of failing
 //!   {"call": .., "expect": answer}                 either, failing with a 409 unless it answers `answer`
+//!   {"effect": "fetch", "input": {..}}             ask for an effect, adding its output; `catch` and `expect` too
 //!   {"query": "SELECT .."}                         run a statement of its own, adding its rows to the output
 //!   {"fail": "why"}                                fail with a 409
 //!   {"hang": true}                                 never settle, keeping the call for `hung`
@@ -33,7 +34,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::error::{Result, conflict, not_found, unknown};
-use crate::services::Timeouts;
+use crate::services::{Effects, Timeouts};
 use crate::{Carbon, Db, HandlerContext, Service};
 
 // `[notes]`'s timeout for `call`, unlike the default, so a test sees its own
@@ -70,10 +71,24 @@ pub fn register_script(carbon: &Rc<Carbon>, name: &str, calls: &[&str]) {
 // The scripted test service, declaring the services it calls and the effects
 // it makes again on every run.
 pub fn register_script_making(carbon: &Rc<Carbon>, name: &str, calls: &[&str], always: &[&str]) {
+  carbon.register(Service { calls: named(calls), always: named(always), ..script(name) }).unwrap();
+}
+
+// The scripted test service as a package whose service.toml declares these
+// effects and no other.
+pub fn register_script_declaring(carbon: &Rc<Carbon>, name: &str, effects: &[&str]) {
+  carbon.register(Service { effects: Effects::Declared(named(effects)), ..script(name) }).unwrap();
+}
+
+// The scripted test service under a name of its own, as host code, which may
+// make any effect.
+fn script(name: &str) -> Service {
   let setup = Rc::new(|db: Rc<dyn Db>| db.run("CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID", &[]).map(|_| ()));
-  let service = Service::replicated(name, &format!("{name}-v1"), Some("db"), Timeouts::default().with("call", NOTES_TIMEOUT), setup, Rc::new(notes));
-  let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-  carbon.register(Service { calls: named(calls), always: named(always), ..service }).unwrap();
+  Service::replicated(name, &format!("{name}-v1"), Some("db"), Timeouts::default().with("call", NOTES_TIMEOUT), setup, Rc::new(notes))
+}
+
+fn named<T: FromIterator<String>>(names: &[&str]) -> T {
+  names.iter().map(|name| name.to_string()).collect()
 }
 
 pub fn texts(db: &dyn Db) -> Result<Value> {

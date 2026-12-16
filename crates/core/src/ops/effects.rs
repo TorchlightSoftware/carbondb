@@ -30,6 +30,10 @@
 //! and identities channels (`crate::nodes::pairing`), and `[list]` publishes,
 //! only the builtin services and `[@carbon]`, never an app's. Any other effect
 //! has no handler here, and fails as unreachable.
+//!
+//! A package makes only the effects its service.toml declares; any other is
+//! refused with a 403, the same on every replica, since the manifest is part
+//! of the package's version. The core's own host code makes any.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -207,15 +211,18 @@ const KNOWN: [(&str, Asker, Handler); 12] = [
 ];
 
 // Carry out an effect within the time its service gives it, refuse it to a
-// service that may not ask for it, or answer that it cannot be reached from here.
+// service that does not declare it or may not ask for it, or answer that it
+// cannot be reached from here.
 pub(crate) fn make(call: Rc<ServiceCall>, name: &str, input: Value, reply: Reply) {
-  match KNOWN.iter().find(|(known, _, _)| *known == name) {
-    Some((_, asker, _)) if !asker.admits(&call) => reply(Err(forbidden(format!("Only {} makes the effect {name}", match asker { Asker::Carbon => "[@carbon]", _ => "a builtin service" })))),
-    Some((_, _, handler)) => {
-      let timeout = call.space().service().map_or(DEFAULT_TIMEOUT, |service| service.timeouts.of_effect(name));
+  let service = call.space().service();
+  match (service.as_ref().is_none_or(|service| service.effects.declares(name)), KNOWN.iter().find(|(known, _, _)| *known == name)) {
+    (false, _) => reply(Err(forbidden(format!("A service makes only the effects its service.toml declares, and this one does not declare {name}")))),
+    (true, Some((_, asker, _))) if !asker.admits(&call) => reply(Err(forbidden(format!("Only {} makes the effect {name}", match asker { Asker::Carbon => "[@carbon]", _ => "a builtin service" })))),
+    (true, Some((_, _, handler))) => {
+      let timeout = service.map_or(DEFAULT_TIMEOUT, |service| service.timeouts.of_effect(name));
       handler(call, input, timeout, reply)
     }
-    None => reply(Err(unreachable(&format!("The effect {name}")))),
+    (true, None) => reply(Err(unreachable(&format!("The effect {name}")))),
   }
 }
 

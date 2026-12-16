@@ -53,5 +53,5 @@ These keep replicas in agreement; those marked *enforced* the core checks.
 - **Look rows up by their whole primary key** where you can: CarbonDB then knows the op read just that row, and a concurrent change to another row re-runs nothing. Any other query reads the whole table, and any concurrent write to it re-runs the op.
 - **Keep data that must change together, and the rules across it, in one service,** or reach the other service through `callsync`. A step made through `call` that must be undone takes a compensating call, as in a saga.
 - **Avoid a row every op reads,** such as one settings row: a late write to it re-runs every later op that read it. Version it: a change writes a new row under a new key, and ops name the version they act under.
-- **Reach the outside world only through effects** (*enforced* by the WASM host, [wasm-services.md](wasm-services.md)).
+- **Reach the outside world only through effects** (*enforced* by the WASM host, [wasm-services.md](wasm-services.md)), and **only through the effects their `service.toml` declares** (*enforced*: any other is refused with a 403, [crates/core/src/ops/effects.rs](../crates/core/src/ops/effects.rs)).
 - **Stay within the quota,** counted the same on every device; values are at most 2,000,000 bytes ([lifecycle.md](lifecycle.md#quota-and-timeouts)).

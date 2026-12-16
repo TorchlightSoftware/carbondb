@@ -48,7 +48,7 @@ export const calls = {
 }
 ```
 
-Inside the component, a service reaches only its binding, its calls and effects, `fetch`, and a closed WASI: no files, sockets or environment. There is no Node inside the component: no `http`, `undici` or other built-ins, only the globals `carbondb/service` installs. `console` logs for whoever runs the device. In a write, `Date.now()` is the op's time and `Math.random()` draws from the op, so every replica's run sees the same; a GET sees this device's clock. `fetch` reaches the outside world as an effect: in a write, the request is made once and every replay gets its recorded response, read whole; in a GET, it is made every time. How the host runs components is in [docs/wasm-services.md](../../docs/wasm-services.md).
+Inside the component, a service reaches only its binding, its calls, the effects its `service.toml` declares (`[effects.fetch]` for `fetch`), and a closed WASI: no files, sockets or environment. There is no Node inside the component: no `http`, `undici` or other built-ins, only the globals `carbondb/service` installs. `console` logs for whoever runs the device. In a write, `Date.now()` is the op's time and `Math.random()` draws from the op, so every replica's run sees the same; a GET sees this device's clock. `fetch` reaches the outside world as an effect: in a write, the request is made once and every replay gets its recorded response, read whole; in a GET, it is made every time. How the host runs components is in [docs/wasm-services.md](../../docs/wasm-services.md).
 
 ## The interface
 

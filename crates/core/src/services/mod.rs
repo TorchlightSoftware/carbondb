@@ -3,8 +3,8 @@
 //! services the runtime registers at startup. A service is its name, whether
 //! it is local (`[@name]`, run once on this device) or replicated, its
 //! version, its `sql` binding, its quota, the work each call to it may do
-//! (`quota`), the other services it calls, how long each of its side effects
-//! may take, the effects it makes again on every run, the `setup` that sets
+//! (`quota`), the other services it calls, the effects it may make, how long
+//! each may take, the effects it makes again on every run, the `setup` that sets
 //! up its schema, and its entry point. Each space runs one service; CarbonDB routes a
 //! call to that service's entry point, which routes method and resource itself.
 //!
@@ -72,6 +72,23 @@ impl Timeouts {
   }
 }
 
+// The effects a service may make: a package, those its service.toml declares
+// (`Manifest::effects_declared`); host code, which no sandbox confines, any.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effects {
+  Any,
+  Declared(BTreeSet<String>),
+}
+
+impl Effects {
+  pub fn declares(&self, effect: &str) -> bool {
+    match self {
+      Effects::Any => true,
+      Effects::Declared(names) => names.contains(effect),
+    }
+  }
+}
+
 // How long each space of a service may take to start when its service.toml names no time.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_millis(10000);
 
@@ -98,6 +115,8 @@ pub struct Service {
   // any other is refused, and a channel's services and what they call form a
   // graph with no cycle (`carbondb_svc_channel::calls`).
   pub calls: Vec<String>,
+  // The effects it may make; any other is refused.
+  pub effects: Effects,
   // How long each of its side effects may take to answer.
   pub timeouts: Timeouts,
   // The effects it makes again on every run of an op, by name; every other is
@@ -122,6 +141,7 @@ impl Service {
       binding: binding.map(str::to_string),
       quota: quota::DEFAULT_QUOTA,
       calls: vec![],
+      effects: Effects::Any,
       timeouts,
       always: vec![],
       health: None,
@@ -141,6 +161,7 @@ impl Service {
       binding: None,
       quota: quota::DEFAULT_QUOTA,
       calls: vec![],
+      effects: Effects::Any,
       timeouts: Timeouts::default(),
       always: vec![],
       health: None,

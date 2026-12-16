@@ -19,20 +19,22 @@
 //! [[sql]]
 //! binding = "db"     # the storage it asks for; how it shapes it is its own `setup`'s concern
 //!
-//! [effects.fetch]
-//! replicate = "never" # an effect it makes: "never", the default, makes it on an op's first
+//! [effects.fetch]     # an effect it makes, which it must declare, even with no settings;
+//!                     # `call` alone needs no table, since `calls` names its targets
+//! replicate = "never" # "never", the default, makes it on an op's first
 //!                     # run only and replays its recorded output; "always" makes it on every run
 //! timeout = 2000      # milliseconds it may take to answer; the core defaults it per effect
 //! ```
 //!
-//! An effect left out of the manifest takes the defaults. A setting or a value
+//! An effect left out of the manifest is refused when the service asks for it;
+//! a setting left out of a declared one takes the default. A setting or a value
 //! this CarbonDB does not know is refused, so a later one is an addition.
 //!
 //! A package's version is the hash of its bytes (`hash::of_bytes`); `version`
 //! here hashes every file in a directory, so different code, migrations or
 //! manifest hash differently.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -108,6 +110,12 @@ impl Manifest {
   // The name of its one `sql` binding, if it asks for storage.
   pub fn binding(&self) -> Option<&str> {
     self.sql.first().map(|sql| sql.binding.as_str())
+  }
+
+  // The effects it may make, by name: each it declares under `[effects]`, and
+  // `call`, whose targets `calls` declares (`[@carbon]` needs no naming).
+  pub fn effects_declared(&self) -> BTreeSet<String> {
+    self.effects.keys().cloned().chain(["call".to_string()]).collect()
   }
 
   // The effects it makes again on every run, by name.
@@ -234,6 +242,13 @@ mod tests {
     assert_eq!(settings, [("call", Replicate::Never), ("fetch", Replicate::Always), ("mail", Replicate::Never)]);
     assert_eq!(manifest.replicated_always(), ["fetch"]);
     assert_eq!(manifest.effect_timeouts(), BTreeMap::from([("call".to_string(), 500), ("fetch".to_string(), 5000)]));
+  }
+
+  #[test]
+  fn declares_the_effects_it_names_and_call_whose_targets_calls_names() {
+    let declared = |text: &str| Manifest::parse(text).unwrap().effects_declared().into_iter().collect::<Vec<_>>();
+    assert_eq!(declared("name = \"chat\"\n"), ["call"], "`[@carbon]` needs no naming, so `call` is always declared");
+    assert_eq!(declared("name = \"chat\"\n[effects.fetch]\n[effects.mail]\ntimeout = 100\n"), ["call", "fetch", "mail"]);
   }
 
   #[test]

@@ -7,7 +7,7 @@ A database for p2p apps that care about data custody and privacy.
 - **REST and SQL.** You write REST-compatible services that talk to SQLite. SQL transactional semantics are available across all services running in a channel. This allows traditional RBAC and business logic to be applied.
 - **Your backend runs on your users' devices.** Devices sync peer to peer and encrypted end to end. Servers are optional to increase throughput and availability, but they can't read your data.
 - **Your rules hold everywhere.** Every replica applies the same writes in the same order, re-running your handlers, so they reach the same state, offline included.
-- **Explicit side effects.** Service code is executed in a WASM sandbox; all side effects are declared up front  Each runs once, and only its result is synchronized to peers.
+- **Explicit side effects.** Service code is executed in a WASM sandbox; all side effects are declared up front. Each runs once, and only its result is synchronized to peers.
 
 ## Our purpose
 

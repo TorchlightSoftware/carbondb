@@ -45,7 +45,7 @@ When the check fails, the run rolls back and the store rewinds (`crate::ops::rew
 Every replica re-runs every handler, but what a handler does outside its own tables happens once, on the op's first run (`crate::ops::effects`).
 
 - **Recorded on the row.** Each effect's output, success or failure, is kept on the op's log row in the order the handler asked, when the first run settles, whatever its outcome; one still out then is recorded as unfinished. Every later run gets the recorded outputs in order; a run asking for more than the first run made gets an unreachable failure, the same on every replica. An effect declared `replicate = "always"` is made on every run instead.
-- **Who may ask.** Any service may make `call` and `fetch`; only `[@carbon]`, `create` and `sign`; only the builtins, `publish`, `invite`, `uninvite`, `welcome`, `request`, `unrequest`, `accept` and `revoke`. The `manage` and `sync` effects are in [p2panda-sync](../stories/p2panda-sync.md#todo).
+- **Who may ask.** A package makes only the effects its `service.toml` declares under `[effects.<name>]`, and `call`, whose targets `calls` names; any other is refused with a 403. Of those, any service may make `call` and `fetch`; only `[@carbon]`, `create` and `sign`; only the builtins, `publish`, `invite`, `uninvite`, `welcome`, `request`, `unrequest`, `accept` and `revoke`. The `manage` and `sync` effects are in [p2panda-sync](../stories/p2panda-sync.md#todo).
 - **`call`** logs an op addressed to the other service and records the answer it gave on this device. A `callsync` write is the same effect bound to its cause; a `callsync` read is no effect.
 
 ## Causes

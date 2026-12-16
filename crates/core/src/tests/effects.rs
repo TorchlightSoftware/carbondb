@@ -1,6 +1,6 @@
 use super::*;
 use crate::ops::effects::Made;
-use crate::testing::{register_script, register_script_making};
+use crate::testing::{register_script, register_script_declaring, register_script_making};
 
 // A room running `[notes]` and `[jots]`, and alice.
 fn room_with_jots(always: &[&str]) -> (tempfile::TempDir, Rc<crate::Carbon>, crate::Identity, String) {
@@ -35,6 +35,20 @@ fn a_call_to_another_service_is_made_once_and_replayed_after_a_rewind() {
   assert_eq!(outcomes(&notes), vec![Ok(()), Ok(())], "the rewound op ran again at its place");
   assert_eq!(logged(&jots), vec!["POST [jots]/run"], "its replay got the recorded answer and posted nothing");
   assert_eq!(texts(&jots.store().reader().unwrap()).unwrap(), json!(["j"]));
+}
+
+// A package makes only the effects its service.toml declares: `fetch` left
+// out is refused with a 403, while `mail`, declared, is asked of this device,
+// which carries no such effect out.
+#[test]
+fn a_service_makes_only_the_effects_its_manifest_declares() {
+  let (_directory, carbon) = carbon();
+  register_script_declaring(&carbon, "strict", &["mail"]);
+  let identity = alice(&carbon);
+  let room = room_channel(&carbon, &identity);
+  on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": "strict"})).unwrap();
+  let script = json!({"do": [{"effect": "fetch", "input": {}, "catch": true}, {"effect": "mail", "input": {}, "catch": true}]});
+  assert_eq!(on(&carbon, &room, &identity, "POST [strict]/run", script).unwrap(), json!([{"error": 403}, {"error": 503}]));
 }
 
 #[test]

@@ -7,3 +7,6 @@ binding = "db"
 
 [effects.call]
 timeout = 100
+
+# Its tests' requests to the outside world.
+[effects.fetch]

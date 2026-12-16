@@ -38,7 +38,7 @@ The words CarbonDB's code, docs and plans use, each with one meaning.
 - **Rewind**: what a conflicting late op does to a store: the later ops that touched its tables are undone, newest first, and run again after it ([internals.md](internals.md#otherwise-the-store-rewinds)).
 - **Cause**: the op whose `callsync` write made another op in the same channel; that op follows it.
 - **Reconsider**: taking an op up again because its cause, its access or a horizon changed: undone where it applied, and run again in order.
-- **Effect**: what a handler does outside its own tables, such as calling another service or an HTTP request: made on the first run, recorded on the log row, replayed after; or, declared `replicate = "always"`, made on every run.
+- **Effect**: what a handler does outside its own tables, such as calling another service or an HTTP request, declared in its `service.toml`: made on the first run, recorded on the log row, replayed after; or, declared `replicate = "always"`, made on every run.
 - **Frame**: the ops a channel's syncs bring while they catch up, applied together in the shared order once the syncs end, or every frame limit (`frame_ms`, 200 ms by default, 5 s while the channel is joined) ([sync.md](sync.md#receiving)).
 - **Watch**: a GET the core runs again whenever a commit writes a table it read, here or through `callsync`.
 - **Run state**: what a store is doing: `initializing`, `idle`, `applying` or `stopped` ([lifecycle.md](lifecycle.md#states)).

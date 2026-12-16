@@ -12,3 +12,6 @@ timeout = 2000
 
 [effects.invite]
 timeout = 2000
+
+# Ending an invitation stops listening for it.
+[effects.uninvite]

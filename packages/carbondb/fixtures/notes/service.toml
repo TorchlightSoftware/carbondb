@@ -3,3 +3,9 @@ calls = ["roles"]
 
 [[sql]]
 binding = "db"
+
+# Declared, so the tests see what refuses them: no device carries out
+# `broadcast`, and only the builtin services make `invite`.
+[effects.broadcast]
+
+[effects.invite]
