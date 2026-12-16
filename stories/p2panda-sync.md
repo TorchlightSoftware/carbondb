@@ -1,6 +1,6 @@
 # Services should sync over p2panda
 
-Status: agreed — next, fetching packages from peers
+Status: agreed
 
 Syncing channels between devices and identities is built, as [docs/sync.md](../docs/sync.md) describes: one node per identity, publishing from the channel's log, the receive check, frames, loading in the `ref` sync mode, joining an identity or a channel by a code, and each identity's list; removals, horizons and snapshots are in [docs/internals.md](../docs/internals.md). What follows comes next.
 
@@ -8,7 +8,7 @@ Syncing channels between devices and identities is built, as [docs/sync.md](../d
 
 ### Nodes and network
 
-- A node's iroh relays should also come from its identity's relay devices: a relay device is a pull-only device of the identity whose host also runs an iroh relay, so adding it gives the identity both at one address, and it serves only its own identity.
+- A node's iroh relays should also come from its identity's relay devices: a relay device is a pull-only device of the identity whose host also runs an iroh relay, so adding it gives the identity both at one address, and it serves only its own identity. Messages sent while a person is offline should reach them through it: peers alone deliver most messages, since any member online syncs them, and an always-on relay device makes delivery reliable, holding the channel's ops as ciphertext it cannot read until the person's devices come back.
 - An identity should choose its own bootstraps, from those the TOML file offers or others, and use them to fill its address book and find public channels. A configured bootstrap is also a well-known place to post invites, identities and cryptographic claims; to hold what is posted, it runs CarbonDB and holds the spaces it is posted in. Where an identity records its choice is to decide; its node uses the bootstraps the TOML file offers.
 
 ### Receiving
@@ -37,14 +37,6 @@ Syncing channels between devices and identities is built, as [docs/sync.md](../d
 
 - How a channel policy turns the evidence `[@error]` keeps into consequences, squelching or banning a device or identity past a threshold, and who carries them out. A failed hash or author check is the same on every replica, which receives the same signed operation, so such a policy can act on the same evidence everywhere.
 
-### A sync API of CarbonDB's own
-
-- Whether CarbonDB keeps a sync API of its own, independent of the transport, with p2panda one transport over it ([manual sync](backlog/manual-sync.md)).
-
-### Fetching packages
-
-- How a device learns which package a service runs and fetches its bytes from peers, and how it checks them against the version the service's ops carry. Fetching a package from peers should be the first step of a service's start whenever this device hasn't registered it, bounded by its startup timeout like the rest, in place of `PACKAGE_UNAVAILABLE`.
-
 ### Contacts
 
 - What a contact holds, and links, directories or a relay registry for passing pairing codes, beside the JSON token an app carries out of band.
@@ -59,6 +51,5 @@ Syncing channels between devices and identities is built, as [docs/sync.md](../d
 
 ## Build order
 
-1. Fetching packages from peers.
-2. The assignment policy in full.
-3. Status and peers.
+1. The assignment policy in full.
+2. Status and peers.

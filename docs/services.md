@@ -109,7 +109,7 @@ The builtin service in every channel, holding what the channel is, the services 
 | `GET [channel]/ref` | `kind`, `slug` | `{channel, kind, name, slug, cascade}`, or a 404 |
 | `DELETE [channel]/refs/:channel` | | `{}`: drops this channel's ref to another |
 
-`cascade` takes `remove` and `delete`: how a removal or deletion reaches the channel a ref points to ([cascades](../stories/backlog/remove-member.md)).
+`cascade` takes `remove` and `delete`: how a removal or deletion reaches the channel a ref points to ([cascades](../stories/remove-member.md)).
 
 ### Horizons
 

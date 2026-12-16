@@ -1,6 +1,6 @@
 # A service should call other services only by the names its channel gives them
 
-Status: backlog
+Status: draft
 
 ## Idea
 

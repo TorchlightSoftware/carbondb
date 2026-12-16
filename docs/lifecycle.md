@@ -20,7 +20,7 @@ Each version compiles once per process, and compiled code is cached in `compiled
 
 Each service a channel names has a store of its own on each device that holds the channel. Before it applies anything here, it starts, in three steps:
 
-1. **Its package.** It waits while this device compiles it. The package must be registered on this device, or the store stops with `PACKAGE_UNAVAILABLE` ([fetching packages from peers](../stories/p2panda-sync.md#fetching-packages)).
+1. **Its package.** It waits while this device compiles it. The package must be registered on this device, or the store stops with `PACKAGE_UNAVAILABLE` ([fetching packages from peers](../stories/backlog/fetch-packages-from-peers.md)).
 2. **Its setup,** the service's `setup`, run on its `sql` binding in a transaction of its own, then the check that every table takes its keys from the op.
 3. **Its health check,** when its `service.toml` names one: `health = "/health"`, a GET tried every 100 ms until it answers without an error. A service naming none is ready once set up.
 
@@ -47,7 +47,7 @@ No clock decides what becomes of an op, so a slow device applies what a fast one
 
 - **Each call does as much work as its service's `quota` allows,** in milliseconds of work on a reference machine, 20 by default: what its component computes, counted by wasmtime as fuel, and what its statements do, counted by SQLite as VM steps; a millisecond is 5 million fuel or 100,000 steps on an Intel i7-7700HQ ([op-budgets spike](https://github.com/TorchlightSoftware/carbondb/blob/efff10cfa0affe5548d4d983d20aa26cadcedb48/spikes/op-budgets/README.md)). Side effects cost nothing. The count is the same on every device, so a call over its quota fails with `422 QUOTA_EXCEEDED` everywhere, with nothing it wrote.
 - **A call and the calls it makes inside its op share one quota,** to its own service or as a `callsync` read; a `call` to another service is an op there, under that service's quota. `[@carbon]` has none.
-- **Each value a statement makes or reads is at most 2,000,000 bytes,** as Cloudflare D1 allows, which bounds the work one VM step does. Files belong in a store of their own ([file bindings](../stories/backlog/file-bindings.md)).
+- **Each value a statement makes or reads is at most 2,000,000 bytes,** as Cloudflare D1 allows, which bounds the work one VM step does. Files belong in a store of their own ([file bindings](../stories/file-bindings.md)).
 - **A component that computes without yielding** is made to yield every 10 ms (wasmtime's epoch interruption), so the core goes on with other work.
 - **Each side effect answers within its timeout,** the milliseconds its `service.toml` names under `[effects.<name>]`, or 200 for `call` and 2000 for `fetch`; the builtins' p2panda effects and `[@carbon]`'s `create` get 2000. Past it, the effect answers `504 TIMED_OUT`, recorded like any output.
 - **A `call`'s timeout counts from when the store it calls is ready to take it.** When it passes, a write still waiting there fails when its turn comes, and a running one rolls back, so it never applies after its caller was told it failed.

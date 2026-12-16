@@ -4,13 +4,6 @@ Status: backlog
 
 Each section below names a state the [horizons](../../docs/internals.md#horizons) should reach: when the case arises, what it costs, the approaches to discuss, and how a test would show it reached.
 
-## Managers should hear when a voting round stalls
-
-- **When:** a majority of the electorate never comes back. Devices that start writing again never join the electorate, since no horizon records their heads.
-- **Cost:** history grows without bound until two thirds of the managers sign an exclusion; they should learn when to sign one, and which devices to exclude.
-- **Idea:** tell the managers, naming the devices that must come online or be excluded.
-- **Test:** an electorate whose majority goes offline produces a notice naming those devices.
-
 ## A channel should be able to name an always-on device to start voting rounds
 
 - **What:** with no initiator named, devices start in an order drawn from the last horizon, each waiting its turn.

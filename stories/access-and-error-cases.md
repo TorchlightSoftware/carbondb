@@ -1,8 +1,8 @@
 # Revocations, denials and errors should hold in every case
 
-Status: backlog
+Status: draft
 
-[`[@error]`](../../docs/services.md#error), revocations and the [denial re-check](../../docs/internals.md#the-access-rule) are built; these questions remain about how they hold in every case.
+[`[@error]`](../docs/services.md#error), revocations and the [denial re-check](../docs/internals.md#the-access-rule) are built; these questions remain about how they hold in every case.
 
 ## To decide
 

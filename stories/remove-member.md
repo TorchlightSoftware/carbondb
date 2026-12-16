@@ -1,8 +1,8 @@
 # A removal should cascade to teams, and a manager should be able to delete a channel or a service
 
-Status: backlog
+Status: draft
 
-Removing a member, leaving and revoking a device are built ([internals.md](../../docs/internals.md#revocations-and-access)); this story extends them.
+Removing a member, leaving and revoking a device are built ([internals.md](../docs/internals.md#revocations-and-access)); this story extends them.
 
 ## To decide
 

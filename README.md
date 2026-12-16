@@ -60,6 +60,8 @@ This is the early phase of CarbonDB: we're still working out the API footprint, 
 
 ## Road to 1.0
 
+1.0 will target an app with Keybase's basics: identities across devices, finding people, private messages and team chat, shared files, and proofs of who someone is.
+
 - [x] Identities that span devices: add a device by scanning a code from one you already have, and revoke a lost one.
 - [x] Channels shared between identities, by invitation or by request, each member at an access level (pull, read, write or manage), with revocation and sealing.
 - [x] Services written in Rust or JavaScript, run as WebAssembly components on every member's device.
@@ -67,13 +69,22 @@ This is the early phase of CarbonDB: we're still working out the API footprint, 
 - [x] Effects (`call`, `callsync`, `fetch`) made once and replayed, and watches that re-run a read when what it read changes.
 - [x] History kept bounded: horizons, snapshots and pruning.
 - [x] Sync over [p2panda](https://p2panda.org), and Node bindings for apps.
-- [ ] HTTP access for identities outside a channel, each seeing what its roles allow ([remote access](stories/backlog/remote-access.md)).
-- [ ] Keys kept in each platform's secure storage.
-- [ ] An independent security review.
-- [ ] Larger groups and harsh networks measured ([network testing](stories/backlog/network-testing.md)).
-- [ ] More app bindings: the browser and mobile.
+- [ ] Find a person by name, through relay servers that hold public directories ([finding people](stories/finding-people.md)).
+- [ ] Send a private message or an invitation to someone you share no channel with, and sign and verify as an identity ([sign, verify and encrypt](stories/sign-and-verify.md)).
+- [ ] Proofs that an identity owns its accounts elsewhere ([public proofs](stories/public-identity-proofs.md)), and a paper key to recover it ([paper key](stories/paper-key.md)).
+- [ ] Messages reach people who were offline, made reliable by always-on relay devices ([p2panda sync](stories/p2panda-sync.md#nodes-and-network)).
+- [ ] Teams within companies: a removal reaches every team, and a manager deletes a channel or a service ([removing members](stories/remove-member.md)).
+- [ ] Files shared in a channel ([file bindings](stories/file-bindings.md)).
+- [ ] An app hears when a write fails after merge, in a form it already handles ([rejected after merge](stories/rejected-after-merge.md)).
+- [ ] HTTP access for identities outside a channel, each seeing what its roles allow ([remote access](stories/remote-access.md)).
+- [ ] Apps and CarbonDB upgrade without losing data: services move to new package versions ([upgrades](stories/upgrade-package-version.md)), packages are named across devices ([package names](stories/package-names.md)), and every release counts quotas alike ([runtime upgrades](stories/runtime-upgrades.md)).
+- [ ] Every replica agrees in every case: backdated ops refused ([backdated ops](stories/backdated-ops.md)), crashes resumed ([crash recovery](stories/crash-recovery.md)), revocations and errors settled ([access and error cases](stories/access-and-error-cases.md)), stalled horizon votes reported ([horizon stalls](stories/horizon-stalls.md)), and calls only by the names a channel gives ([call by id](stories/call-by-id.md)).
+- [ ] Keys kept in each platform's secure storage ([secure key storage](stories/secure-key-storage.md)).
+- [ ] An independent security review ([security review](stories/security-review.md)).
+- [ ] Larger groups and harsh networks measured ([network testing](stories/network-testing.md)).
+- [ ] Apps in the browser, on mobile and on every desktop platform ([app bindings](stories/app-bindings.md)).
 
-The API may still change before 1.0, and each release before it starts from fresh data.
+The API is currently in flux, and we don't have any support for data migrations from version to version.  Right now this should be considered experimental.  By the time we get to 1.0 we will have the proper facilities for data continuity.
 
 ## Learn more
 
@@ -97,7 +108,7 @@ The API may still change before 1.0, and each release before it starts from fres
 - [crates/node/](crates/node/): the core's Node bindings, through napi-rs.
 - [packages/carbondb/](packages/carbondb/README.md): `carbondb`, the JS runtime apps use.
 - [packages/services/chat/](packages/services/chat/): `@tlsft/carbondb-svc-chat`, the `[chat]` service.
-- [docs/](docs/): how what is built works. [stories/](stories/): what comes next, one file per story; [stories/backlog/](stories/backlog/) for later.
+- [docs/](docs/): how what is built works. [stories/](stories/): what 1.0 needs, one file per story; [stories/backlog/](stories/backlog/) for after.
 - [perspectives/](perspectives/): reviews and position notes from contributors.
 
 Terminology follows the [Vision for Decentralized Web](https://github.com/bitmage/vision-for-decentralized-web) wiki.

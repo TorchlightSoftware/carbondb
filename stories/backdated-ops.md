@@ -1,10 +1,10 @@
 # An op dated before its author's previous op should be refused
 
-Status: backlog
+Status: draft
 
 ## Why
 
-An op's time is its author's word, and it decides the op's place in the channel's shared order ([internals.md](../../docs/internals.md#the-shared-order)). Receiving an op today checks its hash, that its device is its p2panda author, and that its identity lists the device (`crates/core/src/nodes/receive.rs`); admitting it checks only that its time is not too far ahead (`crates/core/src/ops/clock.rs`). Nothing checks a time against the author's earlier ops, so a modified device can date an op back, within the horizon's window ([services.md](../../docs/services.md#horizons)), to move ahead of another member's op. Holochain checks each action's time against its author's previous action ([comparisons.md](../../docs/comparisons.md#holochain)).
+An op's time is its author's word, and it decides the op's place in the channel's shared order ([internals.md](../docs/internals.md#the-shared-order)). Receiving an op today checks its hash, that its device is its p2panda author, and that its identity lists the device (`crates/core/src/nodes/receive.rs`); admitting it checks only that its time is not too far ahead (`crates/core/src/ops/clock.rs`). Nothing checks a time against the author's earlier ops, so a modified device can date an op back, within the horizon's window ([services.md](../docs/services.md#horizons)), to move ahead of another member's op. Holochain checks each action's time against its author's previous action ([comparisons.md](../docs/comparisons.md#holochain)).
 
 ## Idea
 

@@ -1,10 +1,10 @@
 # Anyone should be able to verify an identity's public proofs
 
-Status: backlog
+Status: draft
 
 ## Idea
 
-Keybase's sigchain was public, so anyone could check which devices belong to a person and the proofs that bolster their trust and reputation, such as ownership of social media accounts. An identity's list now publishes its devices that way: each device's key and key bundle, signed, on a stream its id names, each listed by a device already listed, so anyone who knows the identity traces each device back to the first ([docs/services.md](../../docs/services.md#list)). The identity's own channel stays private, and the names and tags `[identity]` gives its devices with it. Proofs are what remains.
+Keybase's sigchain was public, so anyone could check which devices belong to a person and the proofs that bolster their trust and reputation, such as ownership of social media accounts. An identity's list now publishes its devices that way: each device's key and key bundle, signed, on a stream its id names, each listed by a device already listed, so anyone who knows the identity traces each device back to the first ([docs/services.md](../docs/services.md#list)). The identity's own channel stays private, and the names and tags `[identity]` gives its devices with it. Proofs are what remains.
 
 ## Agreed
 

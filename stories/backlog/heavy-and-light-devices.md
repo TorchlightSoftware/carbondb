@@ -7,7 +7,7 @@ Status: backlog
 A person may assign some of their devices to a "heavy" group and others to a "light" group.
 
 - **Heavy devices** do the hosting, such as a dedicated server in the living room or a paid relay on Cloudflare.
-- **Light devices**, such as a phone or laptop, keep access control enabled but reach the services remotely ([remote access](remote-access.md)).
+- **Light devices**, such as a phone or laptop, keep access control enabled but reach the services remotely ([remote access](../remote-access.md)).
 
 `heavy` and `light` could be device tags in `[identity]`, alongside `manage`, read by the identity's assignment policy ([p2panda-sync.md](../p2panda-sync.md#the-assignment-policy)), which places each service on suitable devices.
 
@@ -19,4 +19,4 @@ A person may assign some of their devices to a "heavy" group and others to a "li
 ## Related
 
 - [An identity can replace the default assignment policy](assignment-policy-override.md)
-- [An identity that is not a member reads and writes a channel's services, seeing only what its roles allow](remote-access.md)
+- [An identity that is not a member reads and writes a channel's services, seeing only what its roles allow](../remote-access.md)

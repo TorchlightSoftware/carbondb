@@ -1,10 +1,10 @@
 # A manager should be able to move a service to a new version of its package
 
-Status: backlog
+Status: draft
 
 ## Idea
 
-Every op records the hash of the package that handled it, and later the version the package declares ([packages](../packages.md)). When an app ships a new version of a package, each service a channel names with it has to move to it, and every replica has to agree from which op onward the new version applies. One shape: a package names the versions it supersedes, and moving a service is an op on `[channel]`, so it lands in the shared order like any other.
+Every op records the hash of the package that handled it, and later the version the package declares ([packages](packages.md)). When an app ships a new version of a package, each service a channel names with it has to move to it, and every replica has to agree from which op onward the new version applies. One shape: a package names the versions it supersedes, and moving a service is an op on `[channel]`, so it lands in the shared order like any other.
 
 A rewind re-runs later ops with the handler code a replica has now; if that code changed since they first ran, a replica that rewinds gets different results from one that never did. So CarbonDB's side of the contract stays simple:
 
@@ -23,9 +23,9 @@ Established practice services can follow: upcasting, as event-sourced systems tr
 - What a device that lacks the new version does with ops from it: hold the service at that op until the app upgrades, or refuse them, as it refuses an op made for another version today.
 - How migrations run across versions.
 - Whether a service that migrates an old op's input can guarantee its writes are identical, byte for byte, to what the old handler would have written. An op is a call re-run through current code, not a recorded fact, so if it cannot, migration risks the same drift it is meant to prevent.
-- Where a migration that changes cells already in a store (a column with a non-null default, a backfill) takes effect. A service's migrations run in its setup, outside the shared order, whose change the store's cell hash records apart from any op ([internals.md](../../docs/internals.md#each-stores-cell-hash)): the hash now stays true, but its value as of a place before the migration counts the migrated cells, and devices on different versions hash the same ops differently, so horizons compared across the move would not match. Taking effect at the move's place in the shared order, with its change recorded there, would keep both right.
+- Where a migration that changes cells already in a store (a column with a non-null default, a backfill) takes effect. A service's migrations run in its setup, outside the shared order, whose change the store's cell hash records apart from any op ([internals.md](../docs/internals.md#each-stores-cell-hash)): the hash now stays true, but its value as of a place before the migration counts the migrated cells, and devices on different versions hash the same ops differently, so horizons compared across the move would not match. Taking effect at the move's place in the shared order, with its change recorded there, would keep both right.
 
 ## Related
 
-- `POST [channel]/services`, which `POST [@carbon]/services` changes a channel's services through, the same kind of op ([services.md](../../docs/services.md#channel)).
+- `POST [channel]/services`, which `POST [@carbon]/services` changes a channel's services through, the same kind of op ([services.md](../docs/services.md#channel)).
 - [Devices count an op's quota the same across CarbonDB releases](runtime-upgrades.md), the same question for CarbonDB's own runtime.

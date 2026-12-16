@@ -1,6 +1,6 @@
 # An app developer should be able to install carbondb on any desktop platform
 
-Status: backlog
+Status: draft
 
 ## Idea
 

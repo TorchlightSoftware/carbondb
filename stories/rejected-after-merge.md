@@ -1,8 +1,8 @@
 # A person should learn when a call they made fails after merge
 
-Status: backlog
+Status: draft
 
-[`[@error]`](../../docs/services.md#error) lists every op in a channel that did not apply on this device, with whether the core or the service gave the error, and an app watches it. This story builds on it.
+[`[@error]`](../docs/services.md#error) lists every op in a channel that did not apply on this device, with whether the core or the service gave the error, and an app watches it. This story builds on it.
 
 ## Idea
 

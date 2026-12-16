@@ -1,10 +1,10 @@
 # An app developer should register a service by its package or crate name
 
-Status: backlog
+Status: draft
 
 ## Idea
 
-A channel names each of its services by a package registered on this device (see [a package is identified across devices](../packages.md#a-package-is-identified-across-devices)). A package is then known by a name of its own, unique across packages, rather than by the name a call uses in some channel. Today an app registers a service under a device-wide name, which overrides the canonical name in its `service.toml`.
+A channel names each of its services by a package registered on this device (see [a package is identified across devices](packages.md#a-package-is-identified-across-devices)). A package is then known by a name of its own, unique across packages, rather than by the name a call uses in some channel. Today an app registers a service under a device-wide name, which overrides the canonical name in its `service.toml`.
 
 ## To decide
 

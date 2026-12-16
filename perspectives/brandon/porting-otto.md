@@ -43,7 +43,7 @@ To explore: a JavaScript service runs in QuickJS inside a WebAssembly component,
 
 ## Errors after sync
 
-An Otto developer should hear of a write that failed after sync in the form Otto already uses (a failed request, an error handler), rather than only by watching `[@error]`; the CarbonDB side is [rejected after merge](../../stories/backlog/rejected-after-merge.md).
+An Otto developer should hear of a write that failed after sync in the form Otto already uses (a failed request, an error handler), rather than only by watching `[@error]`; the CarbonDB side is [rejected after merge](../../stories/rejected-after-merge.md).
 
 ## Porting notes
 

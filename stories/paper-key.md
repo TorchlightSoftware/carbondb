@@ -1,6 +1,6 @@
 # A person should get a paper key when they create an identity
 
-Status: backlog
+Status: draft
 
 ## Idea
 
@@ -11,5 +11,5 @@ Already agreed: the paper key is an `[identity]` entry only, and stays out of p2
 ## To decide
 
 - Whether to generate and return it now as an `[identity]` entry, or wait until recovery is designed.
-- Whether it is a full-powered device, as in Keybase (see [device constellation](../../perspectives/brandon/components/device-constellation.md)).
+- Whether it is a full-powered device, as in Keybase (see [device constellation](../perspectives/brandon/components/device-constellation.md)).
 - Whether a paper key must authorize device changes, such as revoking a device (see the [security review](security-review.md)).

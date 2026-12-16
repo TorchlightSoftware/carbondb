@@ -1,6 +1,6 @@
 # Sync should be proven on simulated networks
 
-Status: backlog
+Status: draft
 
 ## Idea
 
@@ -8,7 +8,7 @@ Every test that syncs runs its devices in one process on localhost: over mDNS, o
 
 p2panda is tested the same way: its CI runs `cargo test` on `ubuntu-latest`, its `TestNode` binds to localhost with passive mDNS, and discovery is tested against an in-memory address book. Its fuzz targets cover malformed messages, not networks. iroh is tested in depth below p2panda, with [patchbay](https://crates.io/crates/patchbay) on every pull request (NAT pairs, degraded links from good wifi to satellite, relay fallback, switching uplinks) and with n0's Mininet-based netsim. No one tests discovery, gossip and log sync, the layers between iroh and CarbonDB, on a degraded network.
 
-That is where the p2panda defects found so far live ([docs/sync.md](../../docs/sync.md#p2panda-and-our-fork)): discovery restarting at a bootstrap, a gossip receiver polling its ended stream, and concurrent sync sessions delivering a log out of order so that ingest loses an operation, which stalls a new channel in about 1 run in 5 of the three-device milestone test on localhost. Each is a timing or concurrency defect, which loopback hides and slow, lossy links make more likely. The last threatens convergence: the shared order and rewind repair the order ops arrive in, but not an op that never arrives.
+That is where the p2panda defects found so far live ([docs/sync.md](../docs/sync.md#p2panda-and-our-fork)): discovery restarting at a bootstrap, a gossip receiver polling its ended stream, and concurrent sync sessions delivering a log out of order so that ingest loses an operation, which stalls a new channel in about 1 run in 5 of the three-device milestone test on localhost. Each is a timing or concurrency defect, which loopback hides and slow, lossy links make more likely. The last threatens convergence: the shared order and rewind repair the order ops arrive in, but not an op that never arrives.
 
 CarbonDB should test this itself, at its own level, with patchbay: a Rust crate that builds network topologies in Linux user namespaces, so the tests stay `cargo test`s with no root and no extra infrastructure. Tests that exercise p2panda alone are offered upstream.
 

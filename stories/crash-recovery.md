@@ -1,6 +1,6 @@
 # A call a crash interrupts should leave a consistent result
 
-Status: backlog
+Status: draft
 
 A crash can interrupt a call at two places: before its result commits, and after it commits but before the core finishes cleaning up what a failed run made. Both should leave the same state as a call that was never interrupted.
 
@@ -8,7 +8,7 @@ A crash can interrupt a call at two places: before its result commits, and after
 
 The op log records each op as it arrives, and an op without a result runs again when its service is next ready. One test covers this, a `[notes]` op logged before a crash (`applies_an_op_left_without_a_result_once_its_service_is_registered_again` in `crates/core/src/tests/oplog_entries.rs`). Calls that build things in several steps aren't covered, and at least one fails: if the app crashes during `POST [@carbon]/identity` after the file of one of the identity's services is created but before the call's result commits, the call runs again on restart, creating that service fails with a `409` because its file exists (`ServiceStore::create` in `crates/core/src/channels/service.rs`), and the identity is left half made with an error as its outcome.
 
-Each step of a multi-step call should find what an earlier run already built and carry on, rather than failing, so the result is the same whether or not the call was interrupted. A resumed run reaches the same ids where they derive from the op, as a store's does; a synced channel's id is its p2panda space's ([internals.md](../../docs/internals.md#channels-logs-and-stores)), so a resumed run makes a new space and leaves the first behind.
+Each step of a multi-step call should find what an earlier run already built and carry on, rather than failing, so the result is the same whether or not the call was interrupted. A resumed run reaches the same ids where they derive from the op, as a store's does; a synced channel's id is its p2panda space's ([internals.md](../docs/internals.md#channels-logs-and-stores)), so a resumed run makes a new space and leaves the first behind.
 
 ## A failed op should leave nothing behind, even across a crash
 
