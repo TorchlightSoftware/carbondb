@@ -27,7 +27,7 @@ What a service may ask of the core, all for the call it is handling:
 | `all(sql, params)` | the rows a query answers, from the op's transaction or the GET's snapshot |
 | `draw()` | the next value drawn from the op: ids and randomness, the same on every replica, never twice within one op |
 | `call(key, input)` | a call by service key: inside the op to the same service, or a message (the `call` effect) to another the channel names |
-| `callsync(key, input)` | a call consistent with the op's place: a write bound to the op, or a read as of its place ([guarantees.md](guarantees.md#in-brief)) |
+| `callsync(key, input)` | a call consistent with the op's place: a write bound to the op, or a read as of its place ([guarantees.md](guarantees.md#callsync)) |
 | `effect(name, input)` | an effect, made on the op's first run and replayed after ([internals.md](internals.md#effects)) |
 | `log(level, message)` | a message for whoever runs the device, never part of the op |
 

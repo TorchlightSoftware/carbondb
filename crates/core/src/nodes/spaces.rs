@@ -30,7 +30,6 @@ use crate::error::{Result, bad_request, internal};
 use crate::hash::to_hex;
 use crate::channels::channel::held_in;
 use crate::ops::oplog::LogRow;
-use super::frames::Frame;
 use super::revocations::Revoking;
 
 // A channel's p2panda space, as the core holds it: the space, the
@@ -51,8 +50,6 @@ pub(crate) struct Followed {
   pub(crate) changing: RefCell<HashSet<String>>,
   // The revocations this device is about to record here, by the device revoked (`crate::nodes::revocations`).
   pub(crate) revoking: RefCell<HashMap<String, Revoking>>,
-  // What the syncs catching up now bring, waiting to run together (`crate::nodes::frames`).
-  pub(crate) frame: RefCell<Frame>,
 }
 
 // A message held unacknowledged, and whether it fails once held too long, its device still unlisted.
@@ -224,7 +221,7 @@ impl Carbon {
   // on the nodes' runtime, which acknowledges each message when the core says.
   fn follow(self: &Rc<Self>, space: &str, identity: &str, device: &str, joined: Space<LogRow>, subscription: p2panda::spaces::SpaceSubscription<LogRow>) {
     let (acks, acking) = unbounded_channel();
-    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default(), frame: RefCell::default() });
+    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default() });
     self.nodes.spaces.followed.borrow_mut().insert(space.to_string(), followed);
     super::runtime().spawn(forward(space.to_string(), subscription, self.nodes.spaces.arrivals.clone(), acking));
     self.publish(space);

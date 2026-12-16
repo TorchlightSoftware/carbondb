@@ -124,3 +124,71 @@ Our Purpose
 - To make p2p apps as easy and familiar to build as traditional client/server software
 - To promote free speech, personal autonomy, and private custody of data
 - To promote an economic model that serves the individual rather than selling their attention and data to the highest bidder
+
+---
+
+Reviewing docs/guarantees.md:
+
+The way this is structured overall just needs to be rewritten.  There's still too much duplication, and dangling paragraphs of stuff that *almost* addresses what I need and then just turns out to be fluff.
+
+I'd like to see something more like this:
+
+Introduction
+Table of Contents
+Services
+Channels and Access
+Call
+Callsync (split these out from the current table, I think it would make more sense to just describe them thoroughly, one at a time)
+Replication and Consistency
+Horizons and Pruning
+Rules for Service Authors
+
+---
+
+    Reads are calls too, answered from this device's state
+
+Fine.  I don't want to argue about that.
+
+    The table row is wrong.
+
+Yeah, in general the table looks like garbage to me, and creates more confusion than it alleviates.  That's why I proposed just breaking it up into CALL/CALLSYNC.
+
+    - Two of the rules for service authors aren't in the doc.
+      - A GET that calls a write is refused with a 400
+      - A handler that returns before its calls settle fails with a 500, so await every call.
+
+Sure.
+
+    a call to its own service runs inside the op under a savepoint
+
+I don't know if I like the use of the word "savepoint".  I think maybe that's SQLite terminology?  If you use it, explain it the first time.  Can you explain calls in terms of read consistency and write consistency?
+
+    A read gets what the service answered on this device at that moment
+
+Instead: A read gets the current local state, at the correct time in the oplog.  A caller records the call's first result: it may change later due to conflict resolution, and the caller will not be notified.  If you need consistency between calls, use Callsync instead.
+
+    do you accept moving Replication and Consistency ahead of Call and Callsync
+
+I put it that way because I think it makes more sense to the reader.  First describe what I can do (call/callsync) and then describe what the result is (Replication & Consistency).
+
+    and adding an Effects section?
+
+Yes, that's good.
+
+And we won't be covering this in an agenda item, we'll just be performing the changes directly.
+
+I'm fine if you want to take a stab at this rewrite.
+
+---
+
+I don't like that you're using "packages" to describe service WASMs.  Package already means something in the Node.js world, and we use it in that sense elsewhere.  I don't think we need a second word to describe what a "service" is, just call it a "service".
+
+    - **Removal is a position in the oplog, never a time.** Removing a member, a member leaving, or revoking a lost device records, for each device covered, the last op of its log the remover held: ops up to it stay; ops past it are denied on every replica, `403 DENIED`, and what depended on them fails. Welcoming the identity again ends a removal from the welcome on; a revoked device never comes back, and rejoins under a new key.
+
+That doesn't read very fluently.  Can you fix it?
+
+    **To its own service,** either binding, `call` or `callsync`, runs the call inside the same op:
+
+Hmm.  I'm not sure that it should.  I think `call` should just always behave like a side effect, essentially, and you should use `callsync` if you want transactional ACID.  I bet that would probably clean up the code as well.
+
+

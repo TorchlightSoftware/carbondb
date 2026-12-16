@@ -217,3 +217,88 @@ Ok.
     The mobile and soak-testing stories are agreed but not written yet, because this command only touches the agenda. Tell me to go ahead and I'll write them.
 
 Do it.
+
+---
+
+    The 5% describes only about 49 hours of history, not data kept forever
+
+True, it's really near-worst case scenario with high volume in a short window, and no history stored before that.  Once the dust settles you will be left with mostly just data sitting in SQLite.
+
+    p2panda stores the body encrypted, and its signature covers that ciphertext
+
+1) we can leave it that way, storing the entire encrypted body
+2) we can attach our own meta data
+3) attach a "reader" API that decrypts it
+4) short term caching (across a frame?) so we don't thrash the decryption
+
+So what you're saying isn't contradictory with a shared store.
+
+    p2panda duplicates its own row too. Its operations_v1 table keeps the header as a blob, then again as hex columns for the hash, public key, signature and payload hash (p2panda-fork/p2panda-store/migrations/20250928132835_create_operations.sql). That's about 320 bytes per op, and an easy upstream pull request
+
+Backlog that.  Good find.
+
+    Several parts of a result can be computed from other data:
+    - An op's change to the cell hash can be computed from its changeset.
+    - carbon_write's rows, and its second index by op, are an index over the changeset. The undo path already has the changeset in hand.
+    - The pointer could share a row with the result.
+    - The outcome is stored twice, once in the log and once in the store, because they're separate SQLite files.
+    - The read set has to stay. Only re-running the op could reproduce it.
+    - I haven't yet checked whether a result's recorded calls and output could be computed instead.
+
+Create a topic "What optimizations can be performed now?" to be a bucket to hold any things we discover during our testing.  You can add these details, and anything else that comes up to said topic.
+
+    A percentage target hides how much the ratio depends on message size
+
+Agreed.  Let's say: This is an important metric we should be measuring, and should create a test probe that can do it.  We should measure it in various load scenarios and come back to this when we have more solid numbers.
+
+I would like to get you working on the low hanging fruit here.  I think that's:
+
+    Generate random ops, deliver them to several replicas in random orders and frames, and check that every replica ends with the same cell hash.
+
+Is that what topic 3 is supposed to represent, or does this need its own topic?
+
+What's the most expedient pathway to getting the proper tooling built, and getting some real numbers that we can look at?  Please feel free to reorganize the agenda with that in mind.
+
+---
+
+    your shared-store design, where p2panda keeps the encrypted body, our log keeps its own fields, and a reader decrypts with a cache that lasts one frame
+
+Isn't that already a backlog story?  I don't think it's immediate, low hanging fruit.  We've already evaluated it to be somewhat heavy: an upstream change that would affect everything within p2panda that interacts with the store.
+
+    backlog... already proposes holding each op once, but the other way round, with our log backing p2panda's store
+
+That duplication is a mistake.  This is the same story.  The need for the encrypted body should be documented, and the other notes we made for how to implement it should be merged back into the backlog story.
+
+    Open questions:
+    1. What goes into the first build? My proposal, in order:
+       a. The scenario format and the replay, with the convergence check.
+       b. A generator for one chat-like workload, with random delivery orders and frames, and shrinking.
+       c. Probes for bytes per op by table, apply time per op, and how many rewinds happen and how deep they go.
+       d. The game workload.
+       e. The read and write checks.
+
+Great.  I like that.
+
+       The first three would give us real numbers.
+
+Agreed, can you do the first three in one commit?  And the last two in a second commit?
+
+    2. What format does a scenario file take, and where do they live? My proposal: JSON
+
+Yep.  test/fixtures?
+
+    3. What happens to committed scenarios when the API changes? My proposal: regenerate those that came from the generator, and fix the few hand-shrunk ones by hand.
+
+That's fine.
+
+    4. Which tests gate 1.0? My proposal: decide that once the harnesses exist.
+
+Yes, we need to see some numbers.  The whole point of this is to decide whether we're in the ballpark for acceptable performance, and whether acceptable performance can be obtained by tuning, or whether we have any fundamental architectural limitations that will limit what is possible.
+
+---
+
+    stories/backlog/op-held-once.md
+
+I renamed to consolidate-op-storage.md and moved to stories.  Let's include it in 1.0.
+
+Proceed on scenario-replay.md.

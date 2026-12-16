@@ -86,6 +86,30 @@ pub struct ServiceStore {
   // The `callsync` reads waiting for it to apply every op before their places,
   // each by the op reading and the store it applies in.
   waiting_reads: RefCell<Vec<(Reading, CaughtUp)>>,
+  // What it has done since it opened, as the scenario probes read it.
+  work: Cell<Work>,
+}
+
+// What a store has done since it opened: how many times it ran an op's
+// handler, and the ops it undid to run them again, when a late op rewound it
+// or an op was taken up again because its cause or a row it read changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Work {
+  pub runs: u64,
+  pub rewinds: u64,
+  pub taken_up: u64,
+  // Ops undone by either, and the most one of them undid.
+  pub undone: u64,
+  pub deepest: u64,
+}
+
+// Why a store undid ops to run them again.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Undoing {
+  // A late op did not fit in place, so the ops after it touching its tables are undone.
+  Rewind,
+  // An op is taken up again, its cause's outcome or a row it read having changed.
+  TakenUp,
 }
 
 // How a `callsync` read goes on once the store it reads has caught up with its
@@ -139,7 +163,28 @@ impl ServiceStore {
       draining: Cell::new(false),
       reconsidering: RefCell::default(),
       waiting_reads: RefCell::default(),
+      work: Cell::default(),
     })
+  }
+
+  // What it has done since it opened.
+  pub fn work(&self) -> Work {
+    self.work.get()
+  }
+
+  // It ran an op's handler.
+  pub(crate) fn ran(&self) {
+    self.work.set(Work { runs: self.work.get().runs + 1, ..self.work.get() });
+  }
+
+  // It undid ops to run them again.
+  pub(crate) fn undid(&self, undoing: Undoing, ops: usize) {
+    let (work, ops) = (self.work.get(), ops as u64);
+    let (rewinds, taken_up) = match undoing {
+      Undoing::Rewind => (work.rewinds + 1, work.taken_up),
+      Undoing::TakenUp => (work.rewinds, work.taken_up + 1),
+    };
+    self.work.set(Work { rewinds, taken_up, undone: work.undone + ops, deepest: work.deepest.max(ops), ..work });
   }
 
   // Take up an op again before the next turn, its cause's outcome having changed.

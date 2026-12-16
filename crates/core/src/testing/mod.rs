@@ -8,6 +8,7 @@
 mod network;
 mod notes;
 mod outside;
+pub mod scenarios;
 mod tasks;
 
 pub use network::*;

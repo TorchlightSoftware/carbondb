@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::error::Result;
+use crate::nodes::frames::Frame;
 use crate::ops::access::Access;
 use crate::ops::horizons::Horizons;
 use crate::store::Store;
@@ -45,6 +46,8 @@ pub struct Channel {
   access: RefCell<Option<Rc<Access>>>,
   // Its horizons as its `[channel]` last held them, read again once they change.
   horizons: RefCell<Option<Rc<Horizons>>>,
+  // What the syncs catching up now bring, waiting to run together (`crate::nodes::frames`).
+  pub(crate) frame: RefCell<Frame>,
 }
 
 impl Channel {
@@ -53,7 +56,7 @@ impl Channel {
     std::fs::create_dir_all(directory).map_err(|error| crate::error::bad_request(format!("Cannot create {}: {error}", directory.display())))?;
     let log = Store::open(&log_path(directory, id))?;
     log.migrate(MIGRATIONS)?;
-    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, access: RefCell::default(), horizons: RefCell::default() })
+    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, access: RefCell::default(), horizons: RefCell::default(), frame: RefCell::default() })
   }
 
   // Its shared log.

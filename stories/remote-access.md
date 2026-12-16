@@ -23,5 +23,5 @@ The same route lets a light client use CarbonDB without holding the whole channe
 - Where roles live and who checks them: the core, or a role service in the channel; and how a GET's answer is narrowed to what the caller's roles allow, rows as well as calls.
 - How a role service learns that a channel's members changed.
 - Whose op a remote write becomes: an op of the serving device, with the caller's identity in its input, or an op the caller signs.
-- How the caller learns a write's outcome, since a write can fail after it applied ([guarantees.md](../docs/guarantees.md#how-an-app-learns-a-writes-final-outcome)).
+- How the caller learns a write's outcome, since a write can fail after it applied ([guarantees.md](../docs/guarantees.md#replication-and-consistency)).
 - How a service key whose method is not HTTP's is reached.

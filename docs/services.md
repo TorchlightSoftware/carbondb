@@ -38,7 +38,7 @@ Single-node, `POST [@carbon]/request` and `POST [@carbon]/accept` fail with `501
 
 ## [@error]
 
-A local service in every channel listing every error on this device in that channel, written by the core as each happens, for the app to watch as it would listen for uncaught exceptions ([guarantees.md](guarantees.md#how-an-app-learns-a-writes-final-outcome)). Entries never leave the device; it answers GETs only.
+A local service in every channel listing every error on this device in that channel, written by the core as each happens, for the app to watch as it would listen for uncaught exceptions ([guarantees.md](guarantees.md#replication-and-consistency)). Entries never leave the device; it answers GETs only.
 
 - **An op that did not apply here** (`kind: "op"`): an error, or `403 DENIED`. An op this device made that a horizon refused is listed as `410 BEHIND_HORIZON`, on this device only. An op a later run applies stays listed, `reverted` the time it applied, until it fails again; a standing entry has `reverted: null`.
 - **A message that failed the receive check** (`kind: "message"`, `400 PROTOCOL_ERROR`) ([sync.md](sync.md#receiving)): kept as evidence, keyed by its p2panda operation hash, with which check failed in `details.failed`.
@@ -113,7 +113,7 @@ The builtin service in every channel, holding what the channel is, the services 
 
 ### Horizons
 
-A channel's horizon policy, set at its origin and changed with `PUT [channel]/horizons` ([guarantees.md](guarantees.md#horizons-and-the-window), [internals.md](internals.md#horizons)).
+A channel's horizon policy, set at its origin and changed with `PUT [channel]/horizons` ([guarantees.md](guarantees.md#horizons-and-pruning), [internals.md](internals.md#horizons)).
 
 | Setting | Default | What it sets |
 |---|---|---|

@@ -71,7 +71,7 @@ use crate::calls::service_call::{CallRecord, Conn, Run, ServiceCall, Settle};
 use crate::services::quota::Account;
 use crate::services::{self, SERVICE_MISSING, Service};
 use crate::services::error::{By, Noted};
-use crate::channels::service::{CaughtUp, RunState, ServiceStore};
+use crate::channels::service::{CaughtUp, RunState, ServiceStore, Undoing};
 use crate::store::{Store, tables_read};
 use crate::store::changeset::tables;
 use crate::calls::watch::{StoreTable, WatchId, owed_once};
@@ -285,6 +285,7 @@ impl Carbon {
       return None;
     }
     self.set_run_state(space, RunState::Applying { op: op.hash.clone() });
+    space.ran();
     let live = Rc::new(Cell::new(true));
     let effects = Rc::new(RefCell::new(EffectLog::of(recorded)));
     let (carbon, here, ended, applied, kept) = (Rc::clone(self), Rc::clone(space), Rc::clone(&live), op.clone(), Rc::clone(&effects));
@@ -396,6 +397,7 @@ impl Carbon {
       undone.iter().try_for_each(|op| store.undo(&op.changeset))?;
       results::forget(store, &hashes)
     })?;
+    space.undid(Undoing::TakenUp, undone.len());
     self.committed(&space.id, &tables(&changeset)?);
     self.reread(space, &changed)
   }
@@ -442,6 +444,7 @@ impl Carbon {
     });
     match undo.and_then(|(_, changeset)| tables(&changeset)) {
       Ok(tables) => {
+        space.undid(Undoing::Rewind, undone.len());
         self.committed(&space.id, &tables);
         if let Err(failure) = self.reread(space, &changed) {
           self.stop(space, failure);

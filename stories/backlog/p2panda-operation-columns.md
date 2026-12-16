@@ -16,4 +16,4 @@ It is a change to p2panda alone, so it goes in as a pull request branch off upst
 
 ## Related
 
-- [Each op should be held once](op-held-once.md), which would drop the larger copy: the op's body held both here and in the channel's log.
+- [Each op should be held once](../consolidate-op-storage.md), which would drop the larger copy: the op's body held both here and in the channel's log.

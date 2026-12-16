@@ -23,8 +23,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::spaces::{Followed, Stage, SyncSession};
+use super::spaces::{Stage, SyncSession};
 use crate::carbon::{Cancel, Carbon};
+use crate::channels::channel::Channel;
 use crate::channels::service::ServiceStore;
 
 // The frame limit of a channel being joined, before its origin has applied here.
@@ -94,18 +95,20 @@ impl Carbon {
   // Run a store an op from another device was just logged to: with its
   // channel's frame while a sync of the channel catches up, otherwise now.
   pub(crate) fn run_received(self: &Rc<Self>, store: &Rc<ServiceStore>, access_changed: bool) {
-    match self.followed(&store.channel.id).filter(|followed| followed.frame.borrow().open()) {
-      Some(followed) => self.hold_for_frame(&followed, store, access_changed),
-      None => self.run_logged(&store.channel.id, vec![Rc::clone(store)], access_changed),
+    let channel = &store.channel;
+    let open = channel.frame.borrow().open();
+    match open {
+      true => self.hold_for_frame(channel, store, access_changed),
+      false => self.run_logged(&channel.id, vec![Rc::clone(store)], access_changed),
     }
   }
 
-  // A sync of a followed channel started or ended: once the last one catching up has ended, the frame runs.
+  // A sync of a channel started or ended: once the last one catching up has ended, the frame runs.
   pub(crate) fn frame_synced(self: &Rc<Self>, sync: &SyncSession) {
-    let Some(followed) = self.followed(&sync.space) else { return };
-    let ended = followed.frame.borrow_mut().synced(sync);
+    let Ok(channel) = self.channel(&sync.space) else { return };
+    let ended = channel.frame.borrow_mut().synced(sync);
     if ended {
-      self.end_frame(&sync.space, &followed);
+      self.end_frame(&channel);
     }
   }
 
@@ -114,23 +117,23 @@ impl Carbon {
     self.read_tables(channel, |db| db.get("SELECT frame_ms FROM origin", &[])).map_or(JOINING, |origin| limit(&origin))
   }
 
-  fn hold_for_frame(self: &Rc<Self>, followed: &Followed, store: &Rc<ServiceStore>, access_changed: bool) {
-    if !followed.frame.borrow_mut().hold(store, access_changed) {
+  fn hold_for_frame(self: &Rc<Self>, channel: &Rc<Channel>, store: &Rc<ServiceStore>, access_changed: bool) {
+    if !channel.frame.borrow_mut().hold(store, access_changed) {
       return;
     }
-    let (carbon, channel) = (Rc::downgrade(self), store.channel.id.clone());
-    let cancel = self.after(self.frame_limit(&channel), Box::new(move || {
-      let Some((carbon, followed)) = carbon.upgrade().and_then(|carbon| carbon.followed(&channel).map(|followed| (carbon, followed))) else { return };
-      followed.frame.borrow_mut().limit.take();
-      carbon.end_frame(&channel, &followed);
+    let (carbon, held) = (Rc::downgrade(self), Rc::downgrade(channel));
+    let cancel = self.after(self.frame_limit(&channel.id), Box::new(move || {
+      let (Some(carbon), Some(channel)) = (carbon.upgrade(), held.upgrade()) else { return };
+      channel.frame.borrow_mut().limit.take();
+      carbon.end_frame(&channel);
     }));
-    followed.frame.borrow_mut().limit = Some(cancel);
+    channel.frame.borrow_mut().limit = Some(cancel);
   }
 
   // Run what a channel's frame held, in the shared order each store keeps.
-  fn end_frame(self: &Rc<Self>, channel: &str, followed: &Followed) {
-    let (waiting, access_changed) = followed.frame.borrow_mut().take();
-    self.run_logged(channel, waiting, access_changed);
+  fn end_frame(self: &Rc<Self>, channel: &Channel) {
+    let (waiting, access_changed) = channel.frame.borrow_mut().take();
+    self.run_logged(&channel.id, waiting, access_changed);
   }
 
   // Run stores whose ops were logged: the channel's access settles again

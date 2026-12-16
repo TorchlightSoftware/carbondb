@@ -1,47 +1,99 @@
-# What CarbonDB guarantees a service author
+# CarbonDB guarantees for service authors
 
-A service is written like an ordinary backend: named calls, SQL tables and handlers. CarbonDB runs it on the devices of everyone in its channel and keeps every copy in agreement, provided the service follows a few [rules](#rules-for-service-authors). This page says what a service and the app over it can rely on; the calls are in [services.md](services.md), the words in [TERMS.md](TERMS.md), and how it works in [internals.md](internals.md).
+A service is written like an ordinary backend: it responds to REST calls in a response handler and reads and writes SQL tables. CarbonDB takes your services and replicates them amongst the peers in a channel. It keeps every copy in agreement (eventually consistent), provided the service follows a few [rules](#rules-for-service-authors).
 
-## The promise
+This page documents the guarantees that CarbonDB provides to services. You may also be interested in:
 
-- **A write is a service call carried to every member.** A call that writes, such as `POST [chat]/messages`, becomes an op in its channel's log, and every device holding the channel receives it over p2panda ([sync.md](sync.md)).
-- **Every replica ends in the same state.** Each device applies a channel's ops in one shared order and re-runs the service's own handler against the state at each op's place, so a business rule gives the same answer everywhere, whatever order the ops arrived in.
-- **Effects happen once.** What a handler does outside its own tables, such as calling another service or sending an HTTP request, happens on the op's first run, on the device that made it; its output is recorded with the op and replayed everywhere else.
-- **Writes apply at once, and can fail later.** A call answers as soon as it applied on this device. An op from another device that sorts earlier can change what becomes of it: every replica re-runs the ops it affects, and an op that no longer applies is listed in the channel's `[@error]`. A write that fails on this device is never published.
-- **Views stay current.** `watch` runs a GET again after every commit that wrote a table it read, including tables in other services it read through `callsync`.
-- **Access is the channel's.** Removing a member, leaving, or revoking a lost device denies that device's later ops on every replica, `403 DENIED`.
-- **Old offline writes have a limit.** A channel's devices regularly agree on a horizon, by default 48 hours (`window_ms`) behind now. An op written offline that arrives behind it is refused on every replica, `410 BEHIND_HORIZON`.
+- [services.md](services.md) for the standard services that ship with CarbonDB
+- [lifecycle.md](lifecycle.md) for how a service starts, its states, its quota and its timeouts
+- [wasm-services.md](wasm-services.md) for how a service is packaged and what it can reach
+- [TERMS.md](TERMS.md) for a glossary
+- [internals.md](internals.md) for how the state synchronization engine works
 
-## In brief
+## Contents
 
-How a handler's calls behave depends on what they reach and through which binding:
+- [Services](#services): a write becomes an op that every device in the channel runs; a read is answered from this device's state.
+- [Channels and access](#channels-and-access): every member's device holds every service in its channel, and access is the channel's.
+- [Call](#call): reaches another service as things stand, and the op keeps its first answer.
+- [Callsync](#callsync): reaches another service consistently with the op's place in the shared order, on every replica.
+- [Effects](#effects): what a handler does outside its own tables happens once, and every other run replays it.
+- [Replication and consistency](#replication-and-consistency): every replica ends in the same state; a write answers at once and can fail later.
+- [Horizons and pruning](#horizons-and-pruning): outcomes behind a horizon are final, and an op arriving behind one is refused everywhere.
+- [Rules for service authors](#rules-for-service-authors): what keeps replicas in agreement, and which of it the core enforces.
 
-| A handler reaching | Through | What it gets |
-|---|---|---|
-| its own service | either | the call runs inside the op, under a savepoint |
-| another service in the channel, to write | `call` | a message: logged as an op of that service on the op's first run, its answer recorded and replayed; it stays even when the calling op later fails |
-| another service in the channel, to write | `callsync` | the same message bound to the op, its cause: undone on every replica when the cause fails, and published only once the cause applied |
-| another service in the channel, to read | `call` | what that service answered on this device at that moment, recorded and replayed |
-| another service in the channel, to read | `callsync` | the row as it stood at the op's place, on every replica and every run; the op runs again when that row changes there |
-| a service in another channel | either | delivery only |
+## Services
 
-- **Through `call`, replicas agree on an answer that may be stale,** such as a role revoked on a device that was offline. A rule that guards a write, such as a role, a membership or an amount, reads through `callsync`.
-- **A `callsync` read looks up one row by its whole primary key;** a search through it is refused with a `400`, so search through `call`, then read the rows found through `callsync`. The read waits until the service read has applied every op it holds before the reader's place.
-- **No call waits on itself.** A service calls only the services its `service.toml` names in `calls`, by the names its channel gives them, and itself; any other call is refused with a `400`. A channel refuses with a `409` a service whose calls would close a cycle.
+Services are the building block for business logic.  Each service includes:
 
-## How an app learns a write's final outcome
+- a WebAssembly component carrying a `service.toml`
+- owned SQLite tables on each peer
+- a set of handlers (in WASM) answering calls by service key: `POST [chat]/messages`
 
-An op's outcome on each device is `applied`, `error` (its handler or the core gave a reason) or `denied` (its device's access was revoked before it), and a late op can change it, on every replica alike. The caller was answered when the op first applied, so the app learns of later failures by watching `[@error]` ([services.md](services.md#error)), and decides what each means for its domain: tell its user, drop it, or re-issue its input as a new op. A rewind's commits re-run watches too, so a view may briefly show the state between them before it settles. A write's caller hears back only once the watches its commit owes a run have run again, so a watched view already shows the write.
+- **Writes are replicated as Ops.** Any call but a GET is logged in its channel's log as an op, stamped with its author, device, time and the service's version, and synced to every device holding the channel over p2panda ([sync.md](sync.md)). Every device runs the service's handler on it, in one transaction, committed when the handler resolves and rolled back when it throws.
+- **Reads are answered from local device state.** A GET is never an op and never replicates. It is not allowed to write SQLite, or make another call that writes.
+- **Views stay current.** `watch` runs a GET, then again after every commit that wrote a table it read, including tables in other services it read through [`callsync`](#callsync).
+- **`service.toml` declares service dependencies and side effects:** the services it calls, under `calls`, by the names its channel gives them; the effects it makes, under `[effects.<name>]`; and its `quota` of work per call ([lifecycle.md](lifecycle.md#quota-and-timeouts)). A call to a service `calls` does not name is refused with a 400, and a channel refuses with a 409 a service whose calls would close a cycle, so no call waits on itself.
 
 ## Channels and access
 
-- **Every member's device holds every service in the channel,** so data that must stay partitioned goes in another channel. Channels nest through refs, which only point and grant nothing; where a channel nests is set when it is created.
-- **Access is per channel:** `pull`, `read`, `write` or `manage`. `manage` is what changing the channel takes: adding services, inviting, welcoming or removing members, and refs. An empty manage list means no one may change the channel.
-- **Removal is a position, never a time.** A removal records, for each device covered, the last op of its log the remover held: ops it held stay; ops past it are denied, and what depended on them fails. Welcoming the identity again ends a removal from the welcome on; a revoked device never comes back, and rejoins under a new key.
+- **Every member's device holds every service in the channel,** so data that must stay partitioned goes in another channel.
+- **A service reaches only services in its own channel.** Channels nest through refs, which only point and grant nothing; where a channel nests is set when it is created.
+- **Access is per channel:** `pull`, `read`, `write` or `manage`, on every service in it. `manage` is what changing the channel takes: adding services, inviting, welcoming or removing members, and refs. An empty manage list means no one may change the channel.
+- **Removal is a position in the oplog, never a time.** Removing a member, a member leaving, or revoking a lost device records, for each device covered, the last op of its log the remover held: ops up to it stay; ops past it are denied on every replica, `403 DENIED`, and what depended on them fails. Welcoming the identity again ends a removal from the welcome on; a revoked device never comes back, and rejoins under a new key.
 
-## Horizons and the window
+## Call
 
-A horizon is a line in a channel's shared order behind which every outcome is final. Devices agree on one every `interval_ms` (an hour by default) once enough new ops have accumulated, `window_ms` (48 hours by default) behind now. Behind it, no late op rewinds anything, and each device prunes the history it kept for rewinds; tables stay. An op made before a horizon that arrives after it, because its device was offline longer than the window, applies nowhere and is kept in `[@error]` on the device that made it, so its user's work is not lost. A manager sets the policy with `PUT [channel]/horizons` ([services.md](services.md#horizons)): a longer window tolerates longer absences; a shorter one keeps less history and bounds how far back a rewind reaches. A device joining late catches up from a snapshot rather than replaying from the channel's origin.
+`call(key, input)` executes once, and doesn't create any guarantee of consistency with the service you are calling.  It can be useful for fire-and-forget semantics such as "send a notification".
+
+**Read consistency.** A GET through `call` reads the called service's local state when the op first runs, on the device that made it: the state at the op's time in the log, as far as that device has applied it. The caller records the call's first result, and every replica replays it, so replicas agree on that answer. It may change later through conflict resolution, such as a late op revoking a role on a device that was offline, and the caller is not notified. If you need consistency between calls, use [`callsync`](#callsync) instead.
+
+**Write consistency.** A write through `call` becomes an op of the called service on the caller's first run, independent of the caller. The caller records the answer it gave there; the op's own outcome may change later, like any op's, and the caller is not notified. The write stays whatever becomes of the caller, even when the caller fails, so a step that must be undone with its caller takes a compensating call, as in a saga, or goes through `callsync`.
+
+**Timing.** A `call`'s timeout counts from when the called service is ready to take it. Once it passes, a write still waiting there fails when its turn comes, and a running one rolls back, so it never applies after its caller was told it failed.
+
+## Callsync
+
+`callsync(key, input)` reaches another service in the channel consistently with the op's place in the shared order, the same on every replica and every run.
+
+**Read consistency.** Inside a write, a GET through `callsync` reads one row as it stood at the op's place.
+
+- **It waits** until the called service has applied every op this device holds before the caller's place. When the called service is stopped, the caller stops too ([lifecycle.md](lifecycle.md#states)).
+- **Each statement looks up one row by its whole primary key;** a search is refused with a 400. Search through `call`, then read the rows found through `callsync`.
+- **The caller runs again when that row changes:** the row read is recorded, and when an op placed before the caller applies or is undone and changes it, the caller is taken up again. A rule that guards a write, such as a role, a membership or an amount, holds on every replica.
+- **From a GET,** which has no place, `callsync` reads the called service as it stands, and a watch on the GET runs again when a table it read there is written.
+
+**Write consistency.** A write through `callsync` becomes an op of the called service bound to the caller, its cause.
+
+- **It applies while its cause runs,** so the cause gets its answer.
+- **It follows its cause:** when the cause fails, on its first run or later through a late op, the write is undone on every replica.
+- **It is published only once its cause has applied,** so a failed cause's writes never leave the device.
+- **The caller decides what a failed write means:** it fails its cause only when the caller's handler fails on it.
+
+## Effects
+
+An effect is what a handler does outside its own tables: a call to another service, through `call` or as a `callsync` write, or an HTTP request (`fetch`, which every HTTP library inside a service goes through, [wasm-services.md](wasm-services.md#http-through-the-core)).
+
+- **Made once, replayed everywhere.** In a write, an effect is made on the op's first run, on the device that made the op. Its output, success or failure, is recorded on the op's log row and travels with it; every later run, on any replica or after a rewind, gets the recorded outputs in the order the handler asked for them. A run asking for an effect its first run never made gets an unreachable failure, the same on every replica.
+- **Made every time where nothing replays:** in a GET, which no replica repeats, and for an effect its `service.toml` declares `replicate = "always"`.
+- **Declared, or refused.** A service makes only the effects its `service.toml` declares; any other is refused with a 403.
+- **Timed.** Each effect answers within the timeout its `service.toml` gives it, by default 200 ms for `call` and 2000 ms for `fetch`, or answers `504 TIMED_OUT`, recorded like any other output ([lifecycle.md](lifecycle.md#quota-and-timeouts)).
+
+## Replication and consistency
+
+- **Every replica ends in the same state.** Every device applies a channel's ops in one shared order, by time on a hybrid logical clock, then device, then op hash ([internals.md](internals.md#the-shared-order)), and runs the service's handler against the state at each op's place, so a business rule gives the same answer everywhere, whatever order the ops arrived in.
+- **A write applies at once, and can fail later.** A call answers once it applied on this device and the watches its commit owes have run again, so a watched view already shows the write. An op from another device that sorts earlier, as when a device comes back online, is a late op: every replica runs again the later ops it affects ([internals.md](internals.md#otherwise-the-store-rewinds)), and one that no longer applies fails there. A write that fails on its first run is never published.
+- **Every replica reaches the same outcome for each op:** `applied`, `error` (its handler or the core gave a reason) or `denied` (its device's access was revoked before it).
+- **An app learns of later failures by watching `[@error]`** ([services.md](services.md#error)), which lists every op in the channel that did not apply on this device, and decides what each means for its domain: tell its user, drop it, or re-issue its input as a new op.
+- **A view may pass through the states a rewind commits** before it settles, since each commit runs watches again.
+
+## Horizons and pruning
+
+A horizon is a line in a channel's shared order behind which every outcome is final. A channel's devices regularly agree on one, by default 48 hours (`window_ms`) behind now.
+
+- **Behind a horizon, no late op rewinds anything,** and each device prunes the history it kept for rewinds. Tables stay.
+- **An op written offline that arrives behind a horizon applies nowhere,** `410 BEHIND_HORIZON` on every replica. It stays in `[@error]` on the device that made it, so its user's work is not lost.
+- **A device joining late catches up from a snapshot** of each store as of a horizon, rather than replaying from the channel's origin.
+- **A manager sets the policy** with `PUT [channel]/horizons`: a longer window tolerates longer absences; a shorter one keeps less history and bounds how far back a rewind reaches. The settings are in [services.md](services.md#horizons); how devices agree on a horizon, in [internals.md](internals.md#horizons).
 
 ## Rules for service authors
 
@@ -51,7 +103,9 @@ These keep replicas in agreement; those marked *enforced* the core checks.
 - **A row's key comes from the op, never from SQLite,** whose keys depend on the rows already there and can move after a rewind. Use `op.id()`, or `DEFAULT (op_id())` in a `WITHOUT ROWID` table (*enforced*: a table keyed by SQLite's rowid, or with no primary key, is refused after `setup`).
 - **Check uniqueness with a query, never a constraint.** A `UNIQUE` or foreign key constraint or `INSERT OR IGNORE` decides without a read CarbonDB can see, so a late op it refuses could leave replicas disagreeing. Constraints may stay as a backstop that never fires.
 - **Look rows up by their whole primary key** where you can: CarbonDB then knows the op read just that row, and a concurrent change to another row re-runs nothing. Any other query reads the whole table, and any concurrent write to it re-runs the op.
-- **Keep data that must change together, and the rules across it, in one service,** or reach the other service through `callsync`. A step made through `call` that must be undone takes a compensating call, as in a saga.
+- **Guard writes through `callsync`.** Keep data that must change together, and the rules across it, in one service, or read and write the other service through [`callsync`](#callsync).
 - **Avoid a row every op reads,** such as one settings row: a late write to it re-runs every later op that read it. Version it: a change writes a new row under a new key, and ops name the version they act under.
+- **Await every call** before the handler returns (*enforced*: a handler that returns first fails with a 500, since its calls' writes would land outside its op).
+- **Keep GETs to reading** (*enforced*: a GET that writes, or calls a write, is refused with a 400).
 - **Reach the outside world only through effects** (*enforced* by the WASM host, [wasm-services.md](wasm-services.md)), and **only through the effects their `service.toml` declares** (*enforced*: any other is refused with a 403, [crates/core/src/ops/effects.rs](../crates/core/src/ops/effects.rs)).
 - **Stay within the quota,** counted the same on every device; values are at most 2,000,000 bytes ([lifecycle.md](lifecycle.md#quota-and-timeouts)).

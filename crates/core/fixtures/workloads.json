@@ -1,0 +1,13 @@
+{
+  "corpus": [
+    {"name": "chat-small-1", "seed": 1, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "frame": 6, "late": 15}}},
+    {"name": "chat-small-2", "seed": 2, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "frame": 6, "late": 15}}},
+    {"name": "chat-small-3", "seed": 3, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "frame": 6, "late": 15}}}
+  ],
+  "loads": [
+    {"name": "chat-text-10", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 10, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
+    {"name": "chat-text-100", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
+    {"name": "chat-text-1000", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
+    {"name": "chat-partitioned", "seed": 11, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 50, "late": 40}}}
+  ]
+}

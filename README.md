@@ -81,6 +81,7 @@ This is the early phase of CarbonDB: we're still working out the API footprint, 
 - [ ] Every replica agrees in every case: backdated ops refused ([backdated ops](stories/backdated-ops.md)), crashes resumed ([crash recovery](stories/crash-recovery.md)), revocations and errors settled ([access and error cases](stories/access-and-error-cases.md)), stalled horizon votes reported ([horizon stalls](stories/horizon-stalls.md)), and calls only by the names a channel gives ([call by id](stories/call-by-id.md)).
 - [ ] Keys kept in each platform's secure storage ([secure key storage](stories/secure-key-storage.md)).
 - [ ] An independent security review ([security review](stories/security-review.md)).
+- [ ] Each op held once on a device, shared by the op log and p2panda ([consolidate op storage](stories/consolidate-op-storage.md)).
 - [ ] Larger groups and harsh networks measured ([network testing](stories/network-testing.md)), on phones and across platforms ([mobile testing](stories/mobile-testing.md)), and over weeks of running ([soak testing](stories/soak-testing.md)).
 - [ ] Apps in the browser, on mobile and on every desktop platform ([app bindings](stories/app-bindings.md)).
 
