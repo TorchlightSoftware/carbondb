@@ -21,7 +21,6 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::str::FromStr;
 
 use p2panda::operation::{ExtensionsVariantV1, LogId, Operation, SpaceExtensions, SpacesHeaderArgs};
 use p2panda::spaces::{SpaceId, application_log_id};
@@ -34,7 +33,7 @@ use tokio_stream::StreamExt;
 
 use super::on_network;
 use crate::carbon::Carbon;
-use crate::error::{Result, bad_request, internal};
+use crate::error::{Result, internal};
 use crate::ops::prune;
 
 impl Carbon {
@@ -70,11 +69,6 @@ impl Carbon {
     let failure = internal(format!("A peer withheld ops of {}, which this device's p2panda store takes only from where a horizon's cutlines leave off", devices.join(", ")));
     self.stop_channel(&held, failure);
   }
-}
-
-// A channel's space id, as its p2panda space is named.
-pub(crate) fn space_id(channel: &str) -> Result<SpaceId> {
-  SpaceId::from_str(channel).map_err(|error| bad_request(format!("{channel} is not a p2panda space id: {error}")))
 }
 
 // A device's key, as p2panda names an author.

@@ -13,7 +13,7 @@ use tokio_stream::StreamExt;
 use super::*;
 use crate::Carbon;
 use crate::nodes::runtime;
-use crate::nodes::store::{author, space_id};
+use crate::nodes::store::author;
 use crate::testing::{Timers, awaited, found, on, on_awaited, relay, syncing_timed, until_within};
 
 // How long two devices may take to find each other, sync and hand over a snapshot.
@@ -32,7 +32,7 @@ fn pruned(carbon: &Rc<Carbon>, channel: &str) -> Option<String> {
 // The seqs of a device's log of a channel's space the p2panda store of an identity's node holds.
 fn node_holds(carbon: &Rc<Carbon>, identity: &str, channel: &str, device: &str) -> Vec<u32> {
   let node: Arc<p2panda::Node> = awaited(|answer| carbon.with_node(identity, Box::new(answer))).unwrap();
-  let (log, device) = (application_log_id(space_id(channel).unwrap()), author(device).unwrap());
+  let (log, device) = (application_log_id(carbon.followed(channel).unwrap().space.id()), author(device).unwrap());
   runtime().block_on(async {
     let entries = node.store().log_entries(&device, &log, None, None).unwrap();
     entries.map(|entry| entry.unwrap().entry.header.seq_num).collect().await
