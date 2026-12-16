@@ -12,7 +12,5 @@ export const calls = {
     }
   },
   // One person's role, looked up by key, or null.
-  'GET [roles]/roles/:person': {handler: ({path, env: {db}}) => db.get('SELECT role FROM role WHERE person = ?', [path.person])?.role ?? null},
-  // Everyone's roles: a search, which `callsync` refuses.
-  'GET [roles]/roles': {handler: ({env: {db}}) => db.all('SELECT person, role FROM role ORDER BY person')}
+  'GET [roles]/roles/:person': {handler: ({path, env: {db}}) => db.get('SELECT role FROM role WHERE person = ?', [path.person])?.role ?? null}
 }

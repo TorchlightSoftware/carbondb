@@ -141,4 +141,15 @@ mod tests {
     let error = Runtime::start(&directory.path().join("missing.toml")).err().unwrap();
     assert_eq!(error.status, 400);
   }
+
+  #[test]
+  fn a_sync_mode_not_built_yet_is_refused_from_start() {
+    for mode in ["all", "manual"] {
+      let directory = crate::testing::directory();
+      let path = directory.path().join("carbondb.toml");
+      std::fs::write(&path, crate::testing::config_syncing(&format!("mode = {mode:?}"))).unwrap();
+      let error = Runtime::start(&path).err().unwrap();
+      assert_eq!((error.status, error.code.as_str()), (501, "NOT_BUILT"), "{mode}");
+    }
+  }
 }

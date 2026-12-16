@@ -9,7 +9,7 @@ fn creates_a_channel_inside_another_and_points_to_it() {
   assert_eq!((created["slug"].as_str(), created["kind"].as_str()), (Some("randalls-playhouse"), Some("channel")));
   assert_eq!(create("Randall's Playhouse")["slug"].as_str(), Some("randalls-playhouse-2"));
   let channel = created["channel"].as_str().unwrap();
-  assert_eq!(carbon.find_ref(&identity.personal, "channel", "randalls-playhouse").unwrap()["channel"], json!(channel));
+  assert_eq!(carbon.find_ref(&identity.personal, "channel:randalls-playhouse").unwrap()["channel"], json!(channel));
 
   let playhouse = space_now(&carbon, channel).unwrap();
   assert_eq!(logged(&playhouse), vec!["POST [channel]/origin"]);
@@ -42,6 +42,20 @@ fn reports_the_status_of_a_channel_or_one_of_its_services_for_the_identity_actin
   }
   let system = call_now(&carbon, carbon.system(), &actor(&identity), "GET [@carbon]/status", json!({})).unwrap_err();
   assert_eq!(system.message, "Make this call on a channel's handle");
+}
+
+#[test]
+fn refuses_a_call_no_service_of_the_channel_answers() {
+  let (_directory, carbon) = carbon();
+  let identity = alice(&carbon);
+  let refused = [
+    ("a service the channel does not name", "GET [chat]/messages"),
+    ("a local service this device does not run", "GET [@elsewhere]/x"),
+    ("a [@carbon] call it does not answer", "POST [@carbon]/status"),
+  ];
+  for (why, key) in refused {
+    assert_eq!(on(&carbon, &identity.personal, &identity, key, json!({})).unwrap_err().status, 404, "{why}");
+  }
 }
 
 #[test]

@@ -5,15 +5,8 @@
 // `[chat]`. The core does the work: a handle names its channel and identity,
 // and hands the app each answer a watch gets.
 
-import {deserializeError, notFound} from '@tlsft/service-error'
+import {deserializeError} from '@tlsft/service-error'
 import {answered, core} from './native.js'
-
-// `kind:slug`, as in `team:sales`.
-function parseName(name) {
-  const [kind, slug, ...rest] = String(name).split(':')
-  if (!kind || !slug || rest.length) throw new TypeError(`'${name}' is not a channel name, which is kind:slug`)
-  return {kind, slug}
-}
 
 // Hand the app an answer on a turn of its own, as a Promise would: an app
 // function that throws surfaces as an uncaught error, and holds no call back.
@@ -33,10 +26,9 @@ export class ChannelHandle {
     return this.identity?.id ?? null
   }
 
-  // The handle of a channel a ref here points to, found at once.
+  // The handle of a channel a ref here points to, by its channel name, `kind:slug`, found at once.
   ref(name) {
-    const {kind, slug} = parseName(name)
-    const found = core(() => this.#native.findRef(this.channel, kind, slug))
+    const found = core(() => this.#native.findRef(this.channel, name))
     return new ChannelHandle(this.#native, found.channel, this.identity)
   }
 
@@ -56,25 +48,19 @@ export class ChannelHandle {
   // The RunState of a service this channel names, or of the channel itself:
   // initializing, idle, applying an op, or stopped by a system failure.
   runState(service = 'channel') {
-    return core(() => this.#native.runState(this.#service(service)))
+    return core(() => this.#native.runState(this.channel, service))
   }
 
   // Call `fn` with each change of a service's RunState; returns a function that stops it.
   watchRunState(service, fn) {
-    const id = core(() => this.#native.watchRunState(this.#service(service), (state) => deliver(fn, state)))
+    const id = core(() => this.#native.watchRunState(this.channel, service, (state) => deliver(fn, state)))
     return () => this.#native.unwatch(id)
   }
 
   // Resume a service once the system failure that stopped it is fixed by
   // hand; resolves once the watches on it have run again.
   resume(service = 'channel') {
-    const space = this.#service(service)
-    return answered((reply) => this.#native.resume(space, reply))
-  }
-
-  // The id of a service this channel names, by its name.
-  #service(name) {
-    return core(() => this.#native.service(this.channel, name))
+    return answered((reply) => this.#native.resume(this.channel, service, reply))
   }
 }
 
@@ -87,11 +73,9 @@ export class SystemHandle {
     this.services = services
   }
 
-  // The handle of an identity's own channel on this device, which acts as that identity.
+  // The handle of an identity's own channel on this device, `identity:slug`, which acts as that identity.
   ref(name) {
-    const {kind, slug} = parseName(name)
-    if (kind !== 'identity') throw notFound(`The system holds identities only, not ${name}`)
-    const identity = core(() => this.#native.identity(slug))
+    const identity = core(() => this.#native.systemRef(name))
     return new ChannelHandle(this.#native, identity.channel, identity)
   }
 

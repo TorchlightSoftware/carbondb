@@ -23,13 +23,6 @@ export const calls = {
       return {id, author: op.author, device: op.device}
     }
   },
-  // Writes, then computes forever, until its quota is spent.
-  'POST [notes]/spin': {
-    handler: ({input, op, env: {db}}) => {
-      insert(db, op, input.text)
-      for (;;) {}
-    }
-  },
   'POST [notes]/duplicates': {
     handler: ({env: {db}}) => {
       db.run("INSERT INTO note (id, author, text, at) VALUES ('same', 'a', 'x', 0)")
@@ -37,19 +30,17 @@ export const calls = {
     }
   },
   // Writes a note, reads through a call inside the op, then optionally makes
-  // another call and refuses: the shapes a nested transaction must get right.
+  // another call, catching its failure when asked.
   'POST [notes]/nested': {
     handler: async ({input, op, env: {db}, call}) => {
       insert(db, op, input.text)
       const seen = (await call('GET [notes]/notes')).map((row) => row.text)
       if (input.inner) await call('POST [notes]/notes', input.inner).catch((error) => { if (!input.catch) throw error })
-      if (input.refuse) throw conflict('Refused after its calls')
       return {seen}
     }
   },
-  // Reach [roles] through `call` or `callsync`, as `input.through` says:
-  // write a note only when a person reads as the bookkeeper there; answer a
-  // search of everyone's roles; or grant a role there, then refuse.
+  // Reach [roles] through `call` or `callsync`, as `input.through` says, and
+  // write a note only when a person reads as the bookkeeper there.
   'POST [notes]/checked': {
     handler: async ({input, op, env: {db}, ...reach}) => {
       const role = await reach[input.through](`GET [roles]/roles/${input.person}`)
@@ -57,17 +48,8 @@ export const calls = {
       insert(db, op, `checked ${input.person}`)
     }
   },
-  'POST [notes]/searched': {handler: ({input, ...reach}) => reach[input.through]('GET [roles]/roles')},
-  'POST [notes]/granted': {
-    handler: async ({input, ...reach}) => {
-      await reach[input.through]('POST [roles]/grants', {person: input.person, role: 'bookkeeper'})
-      throw conflict('Refused after granting')
-    }
-  },
   // An effect no device carries out.
   'POST [notes]/reach': {handler: ({effect}) => effect('broadcast', {to: 'everyone'})},
-  // An effect only the builtin services make.
-  'POST [notes]/pair': {handler: ({effect}) => effect('invite', {})},
   'POST [notes]/unawaited': {
     handler: ({call}) => {
       call('POST [notes]/notes', {text: 'late'}).catch(() => {})
@@ -84,7 +66,6 @@ export const calls = {
     }
   },
   'GET [notes]/notes': {handler: ({env: {db}}) => db.all('SELECT text FROM note ORDER BY at, text')},
-  'GET [notes]/writes': {handler: ({call}) => call('POST [notes]/tags', {name: 'red'})},
   'POST [notes]/tags': {handler: ({input, env: {db}}) => db.run('INSERT INTO tag (name) VALUES (?)', [input.name])},
   'GET [notes]/broken': {handler: ({env: {db}}) => db.all('SELECT * FROM nowhere')}
 }

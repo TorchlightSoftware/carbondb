@@ -4,8 +4,5 @@ calls = ["roles"]
 [[sql]]
 binding = "db"
 
-# Declared, so the tests see what refuses them: no device carries out
-# `broadcast`, and only the builtin services make `invite`.
+# Declared, so the tests see an effect asked of the core: no device carries out `broadcast`.
 [effects.broadcast]
-
-[effects.invite]

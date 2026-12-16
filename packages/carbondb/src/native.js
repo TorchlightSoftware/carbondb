@@ -117,9 +117,9 @@ export class NativeCarbon {
     return this.#watching(id, () => this.#native.watch(channel, identity, key, id))
   }
 
-  watchRunState(space, listener) {
+  watchRunState(channel, service, listener) {
     const id = this.#courier.many((_, state) => listener(state), false)
-    return this.#watching(id, () => this.#native.watchRunState(space, id))
+    return this.#watching(id, () => this.#native.watchRunState(channel, service, id))
   }
 
   unwatch(watch) {
@@ -128,25 +128,21 @@ export class NativeCarbon {
     this.#watched.delete(watch)
   }
 
-  findRef(channel, kind, slug) {
-    return this.#native.findRef(channel, kind, slug)
+  findRef(channel, name) {
+    return this.#native.findRef(channel, name)
   }
 
-  service(channel, name) {
-    return this.#native.service(channel, name)
+  systemRef(name) {
+    return this.#native.systemRef(name)
   }
 
-  runState(space) {
-    return this.#native.runState(space)
+  runState(channel, service) {
+    return this.#native.runState(channel, service)
   }
 
-  resume(space, reply) {
+  resume(channel, service, reply) {
     const id = this.#courier.once(reply)
-    this.#dispatch(id, () => this.#native.resume(space, id))
-  }
-
-  identity(slug) {
-    return this.#native.identity(slug)
+    this.#dispatch(id, () => this.#native.resume(channel, service, id))
   }
 
   // Start something the core answers by `id`, forgetting `id` when it throws instead.

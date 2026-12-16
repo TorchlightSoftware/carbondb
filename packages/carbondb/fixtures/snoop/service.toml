@@ -1,4 +1,0 @@
-name = "snoop"
-
-[[sql]]
-binding = "db"

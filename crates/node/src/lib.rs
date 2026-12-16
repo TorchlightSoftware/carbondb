@@ -115,16 +115,17 @@ impl Carbon {
     self.runtime.ask(move |carbon| carbon.watch(&channel, identity.as_deref(), &key, std::rc::Rc::new(move |answer| deliver(&courier, id, answer)))).map_err(to_napi)
   }
 
-  // The ref in a channel to `kind:slug`, found at once: the channel it points to, its kind, name and slug.
+  // The ref in a channel to a channel name, `kind:slug`, found at once: the
+  // channel it points to, its kind, name and slug.
   #[napi]
-  pub fn find_ref(&self, channel: String, kind: String, slug: String) -> Result<Value> {
-    self.runtime.ask(move |carbon| carbon.find_ref(&channel, &kind, &slug)).map_err(to_napi)
+  pub fn find_ref(&self, channel: String, name: String) -> Result<Value> {
+    self.runtime.ask(move |carbon| carbon.find_ref(&channel, &name)).map_err(to_napi)
   }
 
-  // The id of the service a channel names `[name]`; the channel's own for `[channel]`.
+  // The ref from the system handle to `identity:slug`, found at once: the identity on this device.
   #[napi]
-  pub fn service(&self, channel: String, name: String) -> Result<String> {
-    self.runtime.ask(move |carbon| carbon.named(&channel, &name)).map_err(to_napi)
+  pub fn system_ref(&self, name: String) -> Result<Value> {
+    self.runtime.ask(move |carbon| to_json(carbon.system_ref(&name)?)).map_err(to_napi)
   }
 
   // Stop a watch or a RunState listener.
@@ -133,32 +134,28 @@ impl Carbon {
     self.runtime.with(move |carbon| carbon.unwatch(id))
   }
 
-  // A space's RunState: `{state: 'initializing', services}`, `{state: 'idle'}`,
+  // The RunState of a service a channel names, or of the channel itself as
+  // `channel`: `{state: 'initializing', services}`, `{state: 'idle'}`,
   // `{state: 'applying', op}` or `{state: 'stopped', error}`.
   #[napi]
-  pub fn run_state(&self, space: String) -> Result<Value> {
-    self.runtime.ask(move |carbon| to_json(carbon.run_state(&space))).map_err(to_napi)
+  pub fn run_state(&self, channel: String, service: String) -> Result<Value> {
+    self.runtime.ask(move |carbon| to_json(carbon.service_run_state(&channel, &service)?)).map_err(to_napi)
   }
 
-  // Hear every change of a space's RunState, each going to `id`. Returns the id that stops it.
+  // Hear every change of a service's RunState, each going to `id`. Returns the id that stops it.
   #[napi]
-  pub fn watch_run_state(&self, space: String, id: u32) -> Result<u32> {
+  pub fn watch_run_state(&self, channel: String, service: String, id: u32) -> Result<u32> {
     let courier = Arc::clone(&self.courier);
-    self.runtime.ask(move |carbon| Ok(carbon.watch_run_state(&space, std::rc::Rc::new(move |state: &core::RunState| deliver(&courier, id, Ok(json!(state)))))))
+    self.runtime.ask(move |carbon| carbon.watch_service_run_state(&channel, &service, std::rc::Rc::new(move |state: &core::RunState| deliver(&courier, id, Ok(json!(state))))))
       .map_err(to_napi)
   }
 
-  // Resume a space a system failure stopped, once the failure is fixed;
+  // Resume a service a system failure stopped, once the failure is fixed;
   // answered at `id` once the watches on it have run again.
   #[napi]
-  pub fn resume(&self, space: String, id: u32) {
+  pub fn resume(&self, channel: String, service: String, id: u32) {
     let courier = Arc::clone(&self.courier);
-    self.runtime.with(move |carbon| carbon.resume_space(&space, Box::new(move |answer| deliver(&courier, id, answer))));
-  }
-
-  #[napi]
-  pub fn identity(&self, slug: String) -> Result<Value> {
-    self.runtime.ask(move |carbon| to_json(carbon.identity(&slug)?)).map_err(to_napi)
+    self.runtime.with(move |carbon| carbon.resume_service(&channel, &service, Box::new(move |answer| deliver(&courier, id, answer))));
   }
 }
 
