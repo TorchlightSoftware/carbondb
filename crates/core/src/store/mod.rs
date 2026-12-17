@@ -91,6 +91,8 @@ impl Store {
   pub fn open(path: &Path) -> Result<Store> {
     let connection = Connection::open(path).map_err(sqlite)?;
     connection.busy_timeout(Duration::ZERO).map_err(sqlite)?;
+    #[cfg(test)]
+    tuning::apply(&connection)?;
     connection.pragma_update(None, "journal_mode", "wal").map_err(sqlite)?;
     connection.pragma_update(None, "foreign_keys", "on").map_err(sqlite)?;
     let access = guard(&connection)?;
@@ -395,6 +397,35 @@ pub(crate) fn from_sql(value: Sql) -> Value {
   }
 }
 
+// Pragmas a test sets on every store this thread opens, to measure what they
+// cost (`crate::testing::scenarios`). Each applies before the file turns to
+// WAL, while a new file's page size can still change.
+#[cfg(test)]
+pub(crate) mod tuning {
+  use std::cell::RefCell;
+  use std::collections::BTreeMap;
+
+  use rusqlite::Connection;
+
+  use crate::error::{Result, sqlite};
+
+  thread_local! {
+    static PRAGMAS: RefCell<BTreeMap<String, String>> = RefCell::default();
+  }
+
+  // Run something with every store opened meanwhile set to these pragmas.
+  pub fn with<T>(pragmas: &BTreeMap<String, String>, run: impl FnOnce() -> T) -> T {
+    PRAGMAS.with(|set| set.replace(pragmas.clone()));
+    let ran = run();
+    PRAGMAS.with(|set| set.take());
+    ran
+  }
+
+  pub(super) fn apply(connection: &Connection) -> Result<()> {
+    PRAGMAS.with(|set| set.borrow().iter().try_for_each(|(name, value)| connection.pragma_update(None, name, value).map_err(sqlite)))
+  }
+}
+
 // Hold a store's file from another connection, as another process would.
 #[cfg(test)]
 pub(crate) fn hold_lock(path: &Path) -> Connection {
@@ -420,6 +451,17 @@ mod tests {
 
   fn texts(db: &dyn Db) -> Vec<Value> {
     db.all("SELECT id FROM message ORDER BY id", &[]).unwrap().into_iter().map(|row| row["id"].clone()).collect()
+  }
+
+  #[test]
+  fn a_store_opened_with_pragmas_set_for_a_test_takes_them_and_the_next_does_not() {
+    let directory = crate::testing::directory();
+    let pragmas = [("page_size".to_string(), "8192".to_string()), ("synchronous".to_string(), "normal".to_string())].into();
+    let tuned = tuning::with(&pragmas, || Store::open(&directory.path().join("tuned.db")).unwrap());
+    let plain = Store::open(&directory.path().join("plain.db")).unwrap();
+    let read = |store: &Store| store.get("SELECT page_size, synchronous FROM pragma_page_size, pragma_synchronous", &[]).unwrap();
+    assert_eq!(read(&tuned), json!({"page_size": 8192, "synchronous": 1}), "NORMAL is 1");
+    assert_eq!(read(&plain), json!({"page_size": 4096, "synchronous": 2}), "FULL, SQLite's default, is 2");
   }
 
   // A case of `run`: its SQL and parameters, the rows it changed or the status

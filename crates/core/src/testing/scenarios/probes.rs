@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
+use super::generate::Spec;
 use super::replay::Replica;
 use super::scenario::Scenario;
 use crate::Db;
@@ -90,10 +91,10 @@ pub fn fit(points: &[(f64, f64)]) -> (f64, f64) {
 
 // A report of a load, what each replica's replay cost, kept in
 // `target/scenario-reports` to compare runs by; its path.
-pub fn keep_report(name: &str, measures: &[Measure]) -> std::path::PathBuf {
-  let path = crate::testing::in_target("scenario-reports").join(format!("{name}.json"));
+pub fn keep_report(spec: &Spec, measures: &[Measure]) -> std::path::PathBuf {
+  let path = crate::testing::in_target("scenario-reports").join(format!("{}.json", spec.name));
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  let report: Value = serde_json::json!({"load": name, "replicas": measures});
+  let report: Value = serde_json::json!({"load": spec, "replicas": measures});
   std::fs::write(&path, serde_json::to_string_pretty(&report).unwrap() + "\n").unwrap();
   path
 }

@@ -191,4 +191,30 @@ That doesn't read very fluently.  Can you fix it?
 
 Hmm.  I'm not sure that it should.  I think `call` should just always behave like a side effect, essentially, and you should use `callsync` if you want transactional ACID.  I bet that would probably clean up the code as well.
 
+---
 
+    1:
+    about 290 mentions in Rust, about 64 in docs and stories, and five story files with "package" in their names.
+
+That's an annoying proliferation, but I'm glad we're getting rid of it now.
+
+    2: agree
+
+    3:
+    Your new Call intro says "fire-and-forget", but a handler must await every call
+
+Claude.  Can you manage to say what I said without exploding the verbosity 5x?
+
+I'm in agreement with denying "call" to the same service.
+
+---
+
+    Use it for a step nothing needs to undo
+
+Use it for a step you won't need to undo
+
+    the running service's id field is called service
+
+Call it `id`.
+
+Proceed with these changes.

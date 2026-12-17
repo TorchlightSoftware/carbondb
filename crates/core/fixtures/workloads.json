@@ -8,6 +8,10 @@
     {"name": "chat-text-10", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 10, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
     {"name": "chat-text-100", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
     {"name": "chat-text-1000", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-partitioned", "seed": 11, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 50, "late": 40}}}
+    {"name": "chat-partitioned", "seed": 11, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 50, "late": 40}}},
+    {"name": "chat-text-100-sync-normal", "seed": 10, "pragmas": {"synchronous": "normal"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
+    {"name": "chat-text-1000-sync-normal", "seed": 10, "pragmas": {"synchronous": "normal"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
+    {"name": "chat-text-100-page-8k", "seed": 10, "pragmas": {"page_size": "8192"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
+    {"name": "chat-text-1000-page-8k", "seed": 10, "pragmas": {"page_size": "8192"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}}
   ]
 }

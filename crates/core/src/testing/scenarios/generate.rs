@@ -9,6 +9,7 @@
 //! replayed on every test run, and the loads, drawn afresh each time they are
 //! measured.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -73,12 +74,15 @@ pub struct Chat {
   pub late: u32,
 }
 
-// A workload drawn with a seed, by name.
+// A workload drawn with a seed, by name, and the SQLite pragmas its replay
+// sets on every store, to measure what they cost (`crate::store::tuning`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
   pub name: String,
   pub seed: u64,
   pub workload: Workload,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub pragmas: BTreeMap<String, String>,
 }
 
 // The workloads the tests draw: the corpus, kept as files, and the loads, measured.

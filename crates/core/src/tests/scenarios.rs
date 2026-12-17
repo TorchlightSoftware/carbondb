@@ -22,7 +22,7 @@ fn chat(ops: usize) -> Chat {
 }
 
 fn spec(seed: u64, chat: Chat) -> Spec {
-  Spec { name: format!("chat-{seed}"), seed, workload: Workload::Chat(chat) }
+  Spec { name: format!("chat-{seed}"), seed, workload: Workload::Chat(chat), pragmas: Default::default() }
 }
 
 // An op of a hand-made chat scenario, made at `time` by a member's only device.
@@ -205,7 +205,7 @@ fn measure_the_loads() {
   println!("{:<18} {:>7} {:>4} {:>9} {:>9} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", "load", "replica", "ops", "payload", "bytes", "µs apply", "runs", "rewinds", "taken up", "undone", "deepest");
   for spec in Workloads::read().loads {
     let scenario = generate(&spec);
-    let measures: Vec<Measure> = converged(&spec.name, &scenario).iter().map(|replica| Measure::of(&scenario, replica)).collect();
+    let measures: Vec<Measure> = crate::store::tuning::with(&spec.pragmas, || converged(&spec.name, &scenario).iter().map(|replica| Measure::of(&scenario, replica)).collect());
     for (at, measure) in measures.iter().enumerate() {
       let work = measure.work;
       println!("{:<18} {:>7} {:>4} {:>9.0} {:>9.0} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", spec.name, at, measure.ops, measure.payload_per_op(), measure.bytes_per_op(), measure.applying_per_op().as_micros(), work.runs, work.rewinds, work.taken_up, work.undone, work.deepest);
@@ -214,9 +214,11 @@ fn measure_the_loads() {
     for (table, bytes) in &live.bytes {
       println!("    {table:<40} {:>9.0} bytes per op", *bytes as f64 / live.ops as f64);
     }
-    sizes.push((live.payload_per_op(), live.bytes_per_op()));
-    println!("    report kept at {}", keep_report(&spec.name, &measures).display());
+    if spec.pragmas.is_empty() {
+      sizes.push((live.payload_per_op(), live.bytes_per_op()));
+    }
+    println!("    report kept at {}", keep_report(&spec, &measures).display());
   }
   let (fixed, per_byte) = fit(&sizes);
-  println!("bytes per op, on the replica online throughout: {fixed:.0} + {per_byte:.2} per byte of payload");
+  println!("bytes per op on the replica online throughout, at SQLite's defaults: {fixed:.0} + {per_byte:.2} per byte of payload");
 }

@@ -302,3 +302,50 @@ Yes, we need to see some numbers.  The whole point of this is to decide whether 
 I renamed to consolidate-op-storage.md and moved to stories.  Let's include it in 1.0.
 
 Proceed on scenario-replay.md.
+
+---
+
+  - Storage is about 1.36 KB fixed per op, plus about 3.6 bytes per byte of message.
+  - Applying takes about 20 ms per op even with no rewinds, at every message size
+
+Ouch.  What's the theoretical limit?  Do you have any comparable figures from Holochain?
+
+    Undoing only the ops that depend on the late op looks feasible, but it's a change to the core rewind logic
+
+I thought that was already implemented...
+
+    Before tuning, run two comparison loads: one with synchronous = NORMAL, and one with rowid tables or a larger page size. They would turn the two tuning explanations into proven figures.
+
+I'd like you to do that.
+
+---
+
+    Holochain's published figure is in the same range as our current one
+
+Ok, that's some comfort at least.
+
+    NORMAL can lose the last few commits on power loss, but never corrupts the database
+
+Does that turn on WAL?  Didn't we elect not to use that?  docs/wal-vs-changesets.md
+
+Even though it might run faster, it creates yet another duplication of state.
+
+    Only the in-place check is row-level; the rewind itself undoes the whole store
+
+Ah... thanks, that clarifies things.
+
+---
+
+    A power loss, not an app crash, can drop the last few commits of each SQLite file on its own
+
+Couldn't that be detectable through mismatched horizon hashes, and result in the device restoring from snapshot?
+
+From your original proposal:
+
+     If NORMAL wins, it's already the setting we ship.
+
+Does that mean that this per-device setting has to match on all devices in the channel in order to be successfully applied?  What does "wins" mean?
+
+---
+
+
