@@ -3,17 +3,23 @@
 //! on it, and a way to make a call and read its answer at once. The host's
 //! timers and tasks run as the test drives them (`tasks`), and the world
 //! outside is an HTTP server of the test's own (`outside`); the network, a
-//! relay of its own on localhost (`network`).
+//! relay of its own on localhost (`network`). A power loss is a copy of a
+//! file put back once the device stops (`power_loss`). A replica joins a
+//! channel as a device does, from the rows it receives (`joining`).
 
+mod joining;
 mod network;
 mod notes;
 mod outside;
+mod power_loss;
 pub mod scenarios;
 mod tasks;
 
+pub use joining::*;
 pub use network::*;
 pub use notes::*;
 pub use outside::*;
+pub use power_loss::*;
 pub use tasks::*;
 
 use std::rc::Rc;
@@ -128,8 +134,8 @@ pub fn timed() -> (tempfile::TempDir, Rc<Carbon>, Timers) {
 }
 
 // The CarbonDB in a directory again, as after a restart, without `[notes]`.
-pub fn reopen(directory: &tempfile::TempDir) -> Rc<Carbon> {
-  Carbon::open(&directory.path().join("carbondb.toml"), Timers::default().schedule(), tasks()).unwrap()
+pub fn reopen(directory: impl AsRef<std::path::Path>) -> Rc<Carbon> {
+  Carbon::open(&directory.as_ref().join("carbondb.toml"), Timers::default().schedule(), tasks()).unwrap()
 }
 
 pub fn call_now(carbon: &Rc<Carbon>, space: &Rc<ServiceStore>, actor: &Actor, key: &str, input: Value) -> Result<Settled> {

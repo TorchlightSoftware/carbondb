@@ -58,9 +58,9 @@ A channel's log is its outbox. After every commit in a synced channel, this devi
 
 ## Receiving
 
-Every message that arrives on a channel's space passes one check before its log (`crate::nodes::receive`): its op hash is recomputed, its device must be its p2panda author, and its device must act for its author identity as the identity's list names it. Then it takes the same path as every op, through `Carbon::receive`, and is acknowledged once logged, keeping the seq of its p2panda header, which revocations count. The p2panda signature covers the effects, which the op hash does not; the version is checked when the op applies.
+Every message that arrives on a channel's space passes one check before its log (`crate::nodes::receive`): its op hash is recomputed, its device must be its p2panda author, and its device must act for its author identity as the identity's list names it. Then it takes the same path as every op, through `Carbon::receive`, and is acknowledged once logged and the log is on disk ([internals.md](internals.md#surviving-a-power-loss)), keeping the seq of its p2panda header, which revocations count. The p2panda signature covers the effects, which the op hash does not; the version is checked when the op applies.
 
-- **A message that fails** is kept as evidence in `[@error]` as `400 PROTOCOL_ERROR` ([services.md](services.md#error)), keyed by its p2panda operation hash, never applied, and acknowledged.
+- **A message that fails** is kept as evidence in `[@error]` as `400 PROTOCOL_ERROR` ([services.md](services.md#error)), keyed by its p2panda operation hash, never applied, and acknowledged with the messages logged, once the log is on disk.
 - **A message whose device is not yet listed** is held and offered again after every commit and whenever a list changes, since the entry listing a new device can arrive later; after two hours it fails.
 - **A message more than five minutes ahead** of this device's clock is held until the clock catches up. An author's later messages wait behind one that is held.
 

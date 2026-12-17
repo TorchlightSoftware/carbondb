@@ -8,7 +8,8 @@
 //! `search_for_divergence` draws scenarios from many seeds. A scenario that
 //! diverges is shrunk and kept in `fixtures/scenarios`, so every later run
 //! replays it. Run one with
-//! `cargo test -p carbondb --release measure_the_loads -- --ignored --nocapture`.
+//! `cargo test -p carbondb --release measure_the_loads -- --ignored --nocapture`,
+//! and only some loads with `CARBONDB_LOADS=chat-text-100,chat-text-1000`.
 
 use std::collections::BTreeSet;
 
@@ -171,6 +172,33 @@ fn a_replay_measures_the_bytes_of_the_log_and_each_service_table() {
   assert!(measure.applying > std::time::Duration::ZERO);
 }
 
+// A replica that receives its ops late, in frames, loses the last commits
+// of its log, of its store, or of both to different points, once they have
+// all arrived; it starts again on what its files hold, receives every op
+// again, and holds what the replica online throughout does: its store
+// forgets the ops its log lost and applies them again in their turn, and
+// takes up those it lost from its log.
+#[test]
+fn a_replica_that_lost_its_last_commits_to_a_power_loss_converges_once_its_ops_arrive_again() {
+  let scenario = generate(&spec(6, Chat { late: 40, ..chat(40) }));
+  let late = &scenario.replicas[1];
+  let frames = late.frames.len();
+  let chat = || File::Store("chat".into());
+  let cases = [
+    ("its log loses half its frames", vec![(File::Log, frames / 2)]),
+    ("its store loses half its frames", vec![(chat(), frames / 2)]),
+    ("its log loses more than its store", vec![(File::Log, frames / 3), (chat(), 2 * frames / 3)]),
+    ("its store loses more than its log", vec![(chat(), frames / 3), (File::Log, 2 * frames / 3)]),
+    ("both lose all but the first frame", vec![(File::Log, 0), (chat(), 0)]),
+  ];
+  let online = converged("online throughout", &Scenario { replicas: vec![scenario.replicas[0].clone()], ..scenario.clone() });
+  assert!(frames >= 6, "enough frames to lose some: {frames}");
+  for (why, files) in cases {
+    let restarted = after_power_loss(&scenario, late, &PowerLoss { files });
+    assert_eq!(restarted.held(), online[0].held(), "{why}");
+  }
+}
+
 #[test]
 fn every_scenario_kept_converges() {
   let kept = kept();
@@ -198,17 +226,28 @@ fn search_for_divergence() {
   }
 }
 
+// The loads `CARBONDB_LOADS` names, comma-separated, or every load when it
+// names none: one load alone is what a profiler runs.
+fn loads_to_measure() -> Vec<Spec> {
+  let loads = Workloads::read().loads;
+  let Ok(names) = std::env::var("CARBONDB_LOADS") else { return loads };
+  let names: BTreeSet<&str> = names.split(',').map(str::trim).collect();
+  let chosen: Vec<Spec> = loads.into_iter().filter(|spec| names.contains(spec.name.as_str())).collect();
+  assert_eq!(chosen.len(), names.len(), "CARBONDB_LOADS names a load fixtures/workloads.json does not: {names:?}");
+  chosen
+}
+
 #[test]
-#[ignore = "a tool: replays the loads fixtures/workloads.json names and reports what they cost"]
+#[ignore = "a tool: replays the loads fixtures/workloads.json names and reports what they cost; CARBONDB_LOADS picks some by name"]
 fn measure_the_loads() {
   let mut sizes = vec![];
-  println!("{:<18} {:>7} {:>4} {:>9} {:>9} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", "load", "replica", "ops", "payload", "bytes", "µs apply", "runs", "rewinds", "taken up", "undone", "deepest");
-  for spec in Workloads::read().loads {
+  println!("{:<28} {:>7} {:>4} {:>9} {:>9} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", "load", "replica", "ops", "payload", "bytes", "µs apply", "runs", "rewinds", "taken up", "undone", "deepest");
+  for spec in loads_to_measure() {
     let scenario = generate(&spec);
     let measures: Vec<Measure> = crate::store::tuning::with(&spec.pragmas, || converged(&spec.name, &scenario).iter().map(|replica| Measure::of(&scenario, replica)).collect());
     for (at, measure) in measures.iter().enumerate() {
       let work = measure.work;
-      println!("{:<18} {:>7} {:>4} {:>9.0} {:>9.0} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", spec.name, at, measure.ops, measure.payload_per_op(), measure.bytes_per_op(), measure.applying_per_op().as_micros(), work.runs, work.rewinds, work.taken_up, work.undone, work.deepest);
+      println!("{:<28} {:>7} {:>4} {:>9.0} {:>9.0} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", spec.name, at, measure.ops, measure.payload_per_op(), measure.bytes_per_op(), measure.applying_per_op().as_micros(), work.runs, work.rewinds, work.taken_up, work.undone, work.deepest);
     }
     let live = &measures[0];
     for (table, bytes) in &live.bytes {
@@ -219,6 +258,8 @@ fn measure_the_loads() {
     }
     println!("    report kept at {}", keep_report(&spec, &measures).display());
   }
-  let (fixed, per_byte) = fit(&sizes);
-  println!("bytes per op on the replica online throughout, at SQLite's defaults: {fixed:.0} + {per_byte:.2} per byte of payload");
+  if sizes.len() > 1 {
+    let (fixed, per_byte) = fit(&sizes);
+    println!("bytes per op on the replica online throughout, at SQLite's defaults: {fixed:.0} + {per_byte:.2} per byte of payload");
+  }
 }

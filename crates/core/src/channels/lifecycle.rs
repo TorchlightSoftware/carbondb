@@ -160,6 +160,11 @@ impl Carbon {
     }
     self.set_run_state(space, RunState::Idle);
     space.waiting_deadlines().iter().for_each(|deadline| deadline.begin(self));
+    if space.id == space.channel.id
+      && let Err(failure) = self.recheck_channel(&space.channel)
+    {
+      eprintln!("[carbondb] {}: its access and horizons were not checked again: {}", space.channel.id, failure.message);
+    }
     self.drain(space);
     self.release(&space.id);
   }

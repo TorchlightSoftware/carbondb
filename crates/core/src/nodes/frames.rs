@@ -131,7 +131,9 @@ impl Carbon {
   }
 
   // Run what a channel's frame held, in the shared order each store keeps.
+  // The frame's messages are all logged, so their acknowledgements are released first.
   fn end_frame(self: &Rc<Self>, channel: &Channel) {
+    self.release_acks(&channel.id);
     let (waiting, access_changed) = channel.frame.borrow_mut().take();
     self.run_logged(&channel.id, waiting, access_changed);
   }

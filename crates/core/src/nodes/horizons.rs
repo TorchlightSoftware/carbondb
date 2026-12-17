@@ -37,7 +37,7 @@ use crate::channels::channel::Channel;
 use crate::error::Result;
 use crate::keys;
 use crate::ops::clock::wall;
-use crate::ops::horizons::{self, held_before, ops_between, settled_before};
+use crate::ops::horizons::{self, held_before, ops_between};
 use crate::ops::pointers::Pointer;
 use crate::ops::reads::Reading;
 use crate::ops::results;
@@ -208,11 +208,11 @@ impl Carbon {
 
   // The `as_of` of the horizon due in a channel now, if one is: past the
   // last one's, with enough ops between them, every one before it settled here.
-  fn due(self: &Rc<Self>, channel: &Channel, policy: &Policy, now: u64) -> Result<Option<u64>> {
+  fn due(self: &Rc<Self>, channel: &Rc<Channel>, policy: &Policy, now: u64) -> Result<Option<u64>> {
     let as_of = now.saturating_sub(policy.window_ms);
     let last = self.read_tables(&channel.id, |db| Ok(chain::chain(db)?.last().map(|link| link.as_of)))?.unwrap_or_default();
     let log = channel.log();
-    let due = as_of > last && ops_between(log, last, as_of)? >= policy.min_ops && settled_before(log, as_of)?;
+    let due = as_of > last && ops_between(log, last, as_of)? >= policy.min_ops && self.settled_before(channel, as_of)?;
     Ok(due.then_some(as_of))
   }
 
@@ -270,7 +270,7 @@ impl Carbon {
   fn endorse(self: &Rc<Self>, channel: &Channel, voting: &Voting, proposal: &Proposal) -> Result<()> {
     let Some(followed) = self.followed(&channel.id) else { return Ok(()) };
     if horizons::promised(channel.log(), &proposal.last_horizon)?.is_none() {
-      channel.log().write(|log| horizons::promise(log, proposal))?;
+      channel.log().on_disk(|log| log.write(|log| horizons::promise(log, proposal)))?;
     }
     let credentials = local::credentials(&self.system.store().reader()?, &followed.identity)?;
     let endorsement = Signed { device: followed.device.clone(), signature: keys::sign(&credentials, &endorsing(&proposal.last_horizon, &proposal.hash())) };
@@ -347,7 +347,7 @@ impl Carbon {
     if asked.as_of <= last.unwrap_or_default() || asked.as_of > (wall() + CLOCK_SLACK_MS).saturating_sub(policy.window_ms) {
       return Ok(Some(format!("Its as_of, {}, is not in the window this device sees", asked.as_of)));
     }
-    if !settled_before(channel.log(), asked.as_of)? {
+    if !self.settled_before(channel, asked.as_of)? {
       return Ok(Some(format!("Not every op before {} has settled on this device", asked.as_of)));
     }
     Ok(self.view(channel, asked.as_of)?.differs(asked))
@@ -359,7 +359,7 @@ impl Carbon {
     if found.is_empty() {
       return Ok(());
     }
-    channel.log().write(|log| found.iter().try_for_each(|evidence| horizons::keep_evidence(log, evidence))).map(|_| ())
+    channel.log().on_disk(|log| log.write(|log| found.iter().try_for_each(|evidence| horizons::keep_evidence(log, evidence)))).map(|_| ())
   }
 
   // As an initiator, gather for the proposal endorsed most.

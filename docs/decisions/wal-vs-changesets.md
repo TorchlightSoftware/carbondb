@@ -46,7 +46,7 @@ The kept WAL wins for **a busy row read from far back**, such as an inventory co
 
 The reader's statement runs unchanged on a scratch connection in memory, kept per store (`crates/core/src/store/scratch.rs`), where each table is declared from the store's own `CREATE TABLE` text and holds only the row being read. A column added since the reader's place keeps its current value, or its default for a row deleted since. Rejected: a `WITH` clause named for the table, whose columns lack type affinity and collation, so `name = 'ANN'` stops matching `Ann` under `COLLATE NOCASE`; and a temporary table on the reader's connection, about 90 µs per read against the scratch connection's 5 µs.
 
-`carbon_write` in each store, and `carbon_read` in the channel's log, are keyed by table, row key, then place, so the writes or reads of a row after a place are one index range.
+`carbon_write` and `carbon_read` in each store are keyed by table, row key, then place (for reads, the store read first), so the writes or reads of a row after a place are one index range.
 
 ## What would reopen this
 

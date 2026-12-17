@@ -55,7 +55,7 @@ impl Carbon {
   // device that did.
   pub(crate) fn revoke_as_listed(self: &Rc<Self>, space: &str) {
     let Some(followed) = self.followed(space) else { return };
-    let access = match self.channel(space).and_then(|channel| channel.access()) {
+    let access = match self.channel(space).and_then(|channel| self.access(&channel)) {
       Ok(access) => access,
       Err(error) => return eprintln!("[carbondb] {space}: its revocations are not followed: {}", error.message),
     };
@@ -98,7 +98,7 @@ impl Carbon {
     if let Some(Revoking::Waiting { cancel: Some(cancel), .. }) = previous {
       cancel();
     }
-    if self.channel(space).and_then(|channel| channel.access()).is_ok_and(|access| access.revokes_device(device)) {
+    if self.channel(space).and_then(|channel| self.access(&channel)).is_ok_and(|access| access.revokes_device(device)) {
       followed.revoking.borrow_mut().remove(device);
       return;
     }

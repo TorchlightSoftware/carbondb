@@ -5,11 +5,10 @@
 //! earlier decides.
 
 use super::*;
-use crate::channels::service::Runs;
 use crate::ops::effects::Made;
 use crate::ops::op::stamp;
 use crate::ops::oplog::LogRow;
-use crate::testing::until;
+use crate::testing::{FOUNDER, joined, naming, opened, received, until};
 use crate::{Call, Carbon};
 
 pub(super) const ROOM: &str = "room";
@@ -46,8 +45,10 @@ fn origin() -> Sent {
   managed_by(&["alice", "bob"])
 }
 
-// The room's origin, managed by these identities.
+// The room's origin, managed by these identities, and by the founder, who
+// names its `[notes]` and whom no test removes.
 fn managed_by(manage: &[&str]) -> Sent {
+  let manage: Vec<&str> = manage.iter().copied().chain([FOUNDER]).collect();
   sent(1, ("alice", "a1", 0), "POST [channel]/origin", json!({"kind": "team", "name": "Room", "manage": manage}))
 }
 
@@ -82,19 +83,16 @@ pub(super) fn row(carbon: &Carbon, sent: &Sent) -> LogRow {
   LogRow { effects: sent.effects.clone(), seq: Some(sent.seq), ..LogRow::new(op) }
 }
 
-// A fresh replica of the room, with a `[notes]` service the room names, as `[@carbon]` would have it.
+// A fresh replica of the room, whose founder names its `[notes]` just after its origin.
 fn device() -> (tempfile::TempDir, Rc<Carbon>) {
-  holding_room(carbon(), "alice")
+  holding_room(carbon(), "alice", (FOUNDER, 2))
 }
 
-// A device holding the room for an identity, with a `[notes]` service the room names.
-pub(super) fn holding_room((directory, carbon): (tempfile::TempDir, Rc<Carbon>), identity: &str) -> (tempfile::TempDir, Rc<Carbon>) {
-  let room = carbon.create_channel(ROOM, identity).unwrap();
-  carbon.create_service(&room, NOTES, Runs { package: "notes".into(), name: "notes".into() }).unwrap();
-  let channel = carbon.opened(ROOM).unwrap();
-  until(|| channel.store().reader().unwrap().get("SELECT 1 AS present FROM sqlite_master WHERE name = 'service'", &[]).is_ok_and(|row| !row.is_null()));
-  let version = carbon.services().version("notes");
-  channel.store().write(|db| db.run("INSERT INTO service (name, space, package, version, calls) VALUES ('notes', ?, 'notes', ?, '[]')", &[json!(NOTES), json!(version)])).unwrap();
+// A device that joined the room for an identity, having received the row in
+// which a manager, at a time, named its `[notes]`: it applies once the
+// room's origin arrives.
+pub(super) fn holding_room((directory, carbon): (tempfile::TempDir, Rc<Carbon>), identity: &str, (manager, time): (&str, u64)) -> (tempfile::TempDir, Rc<Carbon>) {
+  joined(&carbon, ROOM, identity, &[naming(&carbon, manager, "notes", NOTES, time)]);
   (directory, carbon)
 }
 
@@ -111,16 +109,14 @@ fn replica(rows: &[&LogRow]) -> (tempfile::TempDir, Rc<Carbon>) {
 // A replica a device made received these rows in this order.
 pub(super) fn replica_of(device: fn() -> (tempfile::TempDir, Rc<Carbon>), rows: &[&LogRow]) -> (tempfile::TempDir, Rc<Carbon>) {
   let (directory, carbon) = device();
-  for row in rows {
-    let store = if row.op.key.contains("[channel]") { ROOM } else { NOTES };
-    carbon.receive_in(&carbon.opened(store).unwrap(), (*row).clone()).unwrap();
-  }
+  rows.iter().for_each(|row| received(&carbon, ROOM, (*row).clone()));
   (directory, carbon)
 }
 
 // What a replica holds once it has settled every op: its notes, refs and managers, and what became of each op.
 pub(super) fn state(carbon: &Rc<Carbon>) -> Value {
-  let (room, notes) = (carbon.opened(ROOM).unwrap(), carbon.opened(NOTES).unwrap());
+  let room = carbon.opened(ROOM).unwrap();
+  let notes = opened(carbon, &room.channel, "notes");
   until(|| settled(&room) && settled(&notes));
   let read = |db: &dyn Db, sql: &str| db.all(sql, &[]).unwrap();
   let settled = |space: &crate::ServiceStore| -> Vec<Value> { entries(space).iter().map(|op| json!([op.key, op.device, match results::of(space.store(), &op.hash).unwrap().map(|result| result.outcome) { Some(Outcome::Applied) => json!("applied"), Some(outcome) => json!([outcome.name(), error_of(space, &op.hash).map(|(by, error)| (by, error.code))]), None => json!("pending") }])).collect() };
@@ -248,7 +244,7 @@ fn a_removed_member_is_no_longer_a_member_or_a_manager() {
   let rows: Vec<LogRow> = [origin(), removal(20, ("alice", "a1", 1), 0)].iter().map(|sent| row(&author, sent)).collect();
   let (_directory, carbon) = replica(&rows.iter().collect::<Vec<_>>());
   let held = state(&carbon);
-  assert_eq!((&held["members"], &held["manage"]), (&json!([{"identity": "alice"}]), &json!([{"manage": "[\"alice\"]"}])));
+  assert_eq!((&held["members"], &held["manage"]), (&json!([{"identity": "alice"}, {"identity": FOUNDER}]), &json!([{"manage": "[\"alice\",\"founder\"]"}])));
 }
 
 #[test]
@@ -262,4 +258,23 @@ fn a_device_whose_identity_left_drops_its_copy_of_the_channel_and_each_of_its_se
   let left: Vec<String> = std::fs::read_dir(carbon.directory_of(Some("alice"))).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|file| file.contains(ROOM)).collect();
   assert_eq!(left, Vec::<String>::new());
   drop(directory);
+}
+
+// A device whose identity left closes the channel's stores for good as it
+// drops them: an op still to run there, here the naming of `[notes]` by one
+// who does not manage the room, placed after the leave, runs no more, and
+// notes no refusal in `[@error]`, which would open that store again.
+#[test]
+fn a_device_whose_identity_left_runs_nothing_more_in_the_channel_it_dropped() {
+  let (_directory, author) = device();
+  let leave = making(sent(20, ("alice", "a1", 1), "POST [channel]/leave", Value::Null), "revoke", json!({"identity": "alice", "kind": "member"}), json!({"identity": "alice", "kind": "member", "devices": {"a1": 0}}));
+  let rows: Vec<LogRow> = [origin(), leave].iter().map(|sent| row(&author, sent)).collect();
+  let named_by_carol = || holding_room(carbon(), "alice", ("carol", 1_000));
+  for order in [[0, 1], [1, 0]] {
+    let (directory, carbon) = replica_of(named_by_carol, &order.iter().map(|at| &rows[*at]).collect::<Vec<_>>());
+    until(|| carbon.opened(ROOM).is_none());
+    let left: Vec<String> = std::fs::read_dir(carbon.directory_of(Some("alice"))).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).filter(|file| file.contains(ROOM)).collect();
+    assert_eq!(left, Vec::<String>::new(), "delivered in order {order:?}");
+    drop(directory);
+  }
 }

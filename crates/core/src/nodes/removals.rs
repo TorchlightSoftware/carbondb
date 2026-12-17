@@ -59,7 +59,7 @@ impl Carbon {
   // copy once its identity has left.
   pub(crate) fn follow_access(self: &Rc<Self>, channel: &Rc<Channel>) {
     self.converge_members(&channel.id);
-    let left = channel.identity.as_deref().is_some_and(|identity| channel.access().is_ok_and(|access| access.left(identity)));
+    let left = channel.identity.as_deref().is_some_and(|identity| self.access(channel).is_ok_and(|access| access.left(identity)));
     if left {
       let (carbon, channel) = (Rc::downgrade(self), Rc::clone(channel));
       let _ = self.spawn(Box::pin(async move { carbon.upgrade().into_iter().for_each(|carbon| carbon.leave_copy(&channel)) }));

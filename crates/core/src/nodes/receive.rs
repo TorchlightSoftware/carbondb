@@ -1,7 +1,9 @@
 //! Receiving: every message that arrives on a followed p2panda space passes
 //! one check before the op log, which decides whether it is an op at all; once
 //! it is, it takes the same path as every op (`Carbon::receive`), and is
-//! acknowledged once its row is logged.
+//! acknowledged once its row is logged and the log is on disk: the log
+//! commits without waiting for the disk, so a power loss may lose the row,
+//! and p2panda offers again only what was never acknowledged.
 //!
 //! The check recomputes the op's hash from its envelope, checks that its
 //! device is its p2panda author, and that its device acts for its author
@@ -12,7 +14,8 @@
 //!
 //! - A message that fails is kept as evidence in its channel's `[@error]`
 //!   (`crate::services::error`), with a code only the core gives, never
-//!   applied, and acknowledged once kept.
+//!   applied, and acknowledged once kept and the log is on disk, since its
+//!   acknowledgement covers its author's messages logged before it.
 //! - One whose device is not yet listed is held unacknowledged and offered
 //!   again after every commit and whenever a list's authors change, since the
 //!   entry listing a newly welcomed device can arrive later; after
@@ -39,6 +42,10 @@ use crate::services::error::Message;
 
 // How long a message whose device its identity's list does not name is held before it fails.
 pub const UNLISTED_FOR: Duration = Duration::from_secs(2 * 60 * 60);
+
+// How long logged messages gather before their log's checkpoint, which
+// syncs it once for all of them, unless a frame ending runs it sooner.
+pub const RELEASE_AFTER: Duration = Duration::from_millis(500);
 
 // What the check makes of a message.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,13 +100,13 @@ impl Carbon {
     }
   }
 
-  // Log a message's op, and acknowledge it once logged; hold it when it is too early.
+  // Log a message's op, and acknowledge it once its log is on disk; hold it when it is too early.
   fn log_message(self: &Rc<Self>, followed: &Rc<Followed>, held: Held) {
     let (carbon, kept, time) = (Rc::clone(self), Rc::clone(followed), held.arrival.row.op.time);
-    let (space, operation) = (held.arrival.space.clone(), held.arrival.operation);
+    let space = held.arrival.space.clone();
     let row = LogRow { seq: Some(held.arrival.seq), ..held.arrival.row.clone() };
     self.receive(&space.clone(), row, Box::new(move |received| match received {
-      Ok(()) => kept.ack(operation),
+      Ok(()) => carbon.ack_once_on_disk(&kept, &held.arrival),
       Err(error) if error.status == 425 => {
         kept.held.borrow_mut().push(held);
         carbon.offer_later(&space, Duration::from_millis(time.saturating_sub(clock::wall().saturating_add(clock::AHEAD)) + 1));
@@ -108,12 +115,58 @@ impl Carbon {
     }));
   }
 
-  // Keep a message that failed the check as evidence, and acknowledge it once kept.
-  fn refuse_message(self: &Rc<Self>, followed: &Followed, arrival: &Arrival, failed: &str) {
+  // Keep a message that failed the check as evidence, and acknowledge it
+  // once kept, with its author's messages logged before it.
+  fn refuse_message(self: &Rc<Self>, followed: &Rc<Followed>, arrival: &Arrival, failed: &str) {
     let message = Message { operation: arrival.operation.to_hex(), author: arrival.author.clone(), arrived: clock::wall(), failed: failed.to_string(), signed: arrival.signed.clone() };
     match self.channel(&arrival.space).and_then(|channel| self.note_message(&channel, &message)) {
-      Ok(()) => followed.ack(arrival.operation),
+      Ok(()) => self.ack_once_on_disk(followed, arrival),
       Err(error) => eprintln!("[carbondb] {} could not keep evidence: {}", arrival.space, error.message),
+    }
+  }
+
+  // Acknowledge a message taken in once its channel's log is on disk: the
+  // log commits without waiting for the disk, and a message p2panda counts
+  // as acknowledged is never offered again. An acknowledgement covers every
+  // earlier message of its author, which an author's messages are taken in
+  // after, so only the newest of each waits. They gather until a release is
+  // due, `RELEASE_AFTER` from the first, or sooner as a frame ends
+  // (`release_acks`).
+  fn ack_once_on_disk(self: &Rc<Self>, followed: &Rc<Followed>, arrival: &Arrival) {
+    followed.acknowledging.borrow_mut().insert(arrival.author.clone(), arrival.operation);
+    if !followed.releasing.replace(true) {
+      self.release_acks_later(&arrival.space);
+    }
+  }
+
+  // Release a channel's acknowledgements after `RELEASE_AFTER`.
+  fn release_acks_later(self: &Rc<Self>, space: &str) {
+    let (carbon, space) = (Rc::downgrade(self), space.to_string());
+    let _ = self.after(RELEASE_AFTER, Box::new(move || {
+      if let Some(carbon) = carbon.upgrade() {
+        carbon.release_acks(&space);
+      }
+    }));
+  }
+
+  // Run SQLite's WAL checkpoint on a channel's log, and once every commit is
+  // on disk, acknowledge the messages taken in before it. A checkpoint a
+  // reader held short is tried again after `RELEASE_AFTER`.
+  pub(crate) fn release_acks(self: &Rc<Self>, space: &str) {
+    let Some(followed) = self.followed(space) else { return };
+    if followed.acknowledging.borrow().is_empty() {
+      return followed.releasing.set(false);
+    }
+    match self.channel(space).and_then(|channel| channel.log().checkpoint()) {
+      Ok(true) => {
+        followed.releasing.set(false);
+        std::mem::take(&mut *followed.acknowledging.borrow_mut()).into_values().for_each(|operation| followed.ack(operation));
+      }
+      Ok(false) => self.release_acks_later(space),
+      Err(error) => {
+        eprintln!("[carbondb] {space} could not put its log on disk: {}", error.message);
+        self.release_acks_later(space);
+      }
     }
   }
 

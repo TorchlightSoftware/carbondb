@@ -61,7 +61,6 @@ use crate::channels::channel::Channel;
 use crate::error::{Result, ServiceError, internal};
 use crate::hash::to_hex;
 use crate::ops::clock::wall;
-use crate::ops::horizons::settled_before;
 use crate::ops::prune::{self, Pruned};
 use crate::ops::snapshots::{self, agreed, needed};
 use crate::store::Store;
@@ -280,7 +279,7 @@ impl Carbon {
     let decided = self.horizons(&channel)?.decided.clone();
     let servable = decided.iter().filter(|horizon| horizon.as_of >= pruned_as_of);
     let last: Vec<_> = servable.rev().take(LAST).collect();
-    last.into_iter().rev().map(|decided| Ok(recorded_horizon(channel.log(), &decided.hash)?.1)).collect()
+    last.into_iter().rev().map(|decided| Ok(recorded_horizon(channel.log(), self.store(&channel.id)?.store(), &decided.hash)?.1)).collect()
   }
 
   // The `as_of` of the horizon a channel's log was pruned behind here, or none.
@@ -318,10 +317,10 @@ impl Carbon {
     let horizons = self.horizons(channel)?;
     let decided = horizons.decided.iter().find(|horizon| horizon.hash == hash).ok_or_else(|| internal(format!("This device holds no decided horizon {hash}")))?;
     let log = channel.log();
-    if self.pruned_as_of(channel)? > decided.as_of || !prune::holds_to(log, &decided.cutline)? || !settled_before(log, decided.as_of)? {
+    if self.pruned_as_of(channel)? > decided.as_of || !prune::holds_to(log, &decided.cutline)? || !self.settled_before(channel, decided.as_of)? {
       return Err(internal(format!("This device cannot build a snapshot at horizon {hash}")));
     }
-    let (recorded_by, _) = recorded_horizon(log, hash)?;
+    let (recorded_by, _) = recorded_horizon(log, self.store(&channel.id)?.store(), hash)?;
     let directory = self.config.directory().join("snapshots").join(format!("{}-{hash}", channel.id));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).map_err(|error| internal(format!("Cannot make {}: {error}", directory.display())))?;
@@ -529,12 +528,13 @@ impl Carbon {
       self.replace_store(&held, &id, file)?;
     }
     let own = self.device_in(&held)?;
-    let covered = snapshots::covered(held.log(), &horizon.proposal.cutline)?;
-    let others: Vec<String> = covered.iter().filter(|(_, device)| device.as_deref() != own.as_deref()).map(|(hash, _)| hash.clone()).collect();
+    let covered = prune::covered(held.log(), &horizon.proposal.cutline)?;
+    let others: Vec<String> = covered.iter().filter(|row| row.op.device.as_deref() != own.as_deref()).map(|row| row.op.hash.clone()).collect();
     self.forget_errors(&held, &others)?;
-    let pruned = Pruned { horizon: horizon.proposal.hash(), op: served.recorded_by.clone() };
-    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
-    held.log().write(|log| snapshots::start_log(log, &covered.iter().map(|(hash, _)| hash.clone()).collect::<Vec<_>>(), &pruned, &names))?;
+    let pruned = Pruned { horizon: horizon.proposal.hash(), op: served.recorded_by.clone(), as_of: horizon.proposal.as_of };
+    let covered: Vec<String> = covered.into_iter().map(|row| row.op.hash).collect();
+    // The replaced stores hold nothing of the ops left, which run again on them as they open.
+    held.log().on_disk(|log| log.write(|log| prune::drop_from_log(log, &covered, &pruned)))?;
     held.horizons_changed();
     held.access_changed();
     self.replicated_stores_in(&held)?;

@@ -13,7 +13,7 @@ The words CarbonDB's code, docs and plans use, each with one meaning.
 - **Channel**: a group of services, each named by a pet name such as `[chat]`, and the identities given access to them; one p2panda space with one log. It is reached by its kind and a kebab-case slug, such as `team:sales`; kind is a free label, `channel` by default, meaningful to CarbonDB only as `identity` or `personal`.
 - **Service**: a module of tables and calls keyed by service key (`POST [chat]/messages`), one instance of a package in one channel, with its own store. Many instances may run the same package.
 - **Package**: a WebAssembly component carrying its `service.toml`, registered under a name on every start with `carbon.services.add(name, package)`; its version is the hash of its bytes. A device applies ops only for services whose package it has registered.
-- **Store**: a service's own SQLite file on a device: its tables, a pointer to each op addressed to it, each op's result, and the rows each op wrote. The ops sit in the channel's log.
+- **Store**: a service's own SQLite file on a device: its tables, a row for each op addressed to it, pending until it settles with its outcome and result, and the rows each op wrote or read through `callsync`. The ops sit in the channel's log.
 - **system**: the root, this device's local database and log, holding what must be readable before any identity opens, such as the identities here. It never replicates. `carbon` is its handle.
 - **Builtin service**: `[channel]`, `[identity]` and `[list]`, which CarbonDB ships as components; only a builtin may make the effects that change who is in a channel or an identity.
 - **Local service**: `[@carbon]` or `[@error]`, the core's own, in every channel without being named. Their stores are never compared or pruned.
@@ -37,7 +37,7 @@ The words CarbonDB's code, docs and plans use, each with one meaning.
 - **Late op**: an op that sorts before ops this device already applied.
 - **Rewind**: what a conflicting late op does to a store: the later ops that touched its tables are undone, newest first, and run again after it ([internals.md](internals.md#otherwise-the-store-rewinds)).
 - **Cause**: the op whose `callsync` write made another op in the same channel; that op follows it.
-- **Reconsider**: taking an op up again because its cause, its access or a horizon changed: undone where it applied, and run again in order.
+- **Reconsider**: taking an op up again because its cause, its access, a horizon or a row it read through `callsync` changed: undone where it applied, and run again in order.
 - **Effect**: what a handler does outside its own tables, such as calling another service or an HTTP request, declared in its `service.toml`: made on the first run, recorded on the log row, replayed after; or, declared `replicate = "always"`, made on every run.
 - **Frame**: the ops a channel's syncs bring while they catch up, applied together in the shared order once the syncs end, or every frame limit (`frame_ms`, 200 ms by default, 5 s while the channel is joined) ([sync.md](sync.md#receiving)).
 - **Watch**: a GET the core runs again whenever a commit writes a table it read, here or through `callsync`.
@@ -54,7 +54,7 @@ The words CarbonDB's code, docs and plans use, each with one meaning.
 
 ## Errors
 
-- **Outcome**: what became of an op on this device, kept in the channel's log: `applied`, `error` or `denied`.
+- **Outcome**: what became of an op on this device, kept with its result in the store it is addressed to: `applied`, `error` or `denied`.
 - **Error**: why an op did not apply, as `[@error]` keeps it: status, code, message, details, and who made it (`by`), the core or the service.
 - **Reserved code**: `DENIED`, `BEHIND_HORIZON` or `PROTOCOL_ERROR`, which only the core gives; a service failing with one fails as an internal error.
 - **Receive check**: the check of a message from another device before it becomes an op: its hash, its author, and that its device is listed.

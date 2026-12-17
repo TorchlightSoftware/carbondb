@@ -56,7 +56,7 @@ fn an_op_refused_on_its_first_run_undoes_its_calls_and_none_of_them_is_published
   until(|| outcomes(&jots) == vec![Err(409)]);
   assert_eq!(texts(&jots.store().reader().unwrap()).unwrap(), json!([]));
   let post = entries(&jots)[0].hash.clone();
-  let published = || crate::ops::published::unpublished(jots.channel.log(), &identity.device).unwrap().iter().any(|row| row.op.hash == post);
+  let published = || carbon.publishable_in(&jots.channel, &identity.device).unwrap().iter().any(|row| row.op.hash == post);
   assert!(!published(), "a call whose cause failed is not publishable");
   let sent = jots.channel.log().reader().unwrap().get("SELECT 1 AS sent FROM carbon_oplog WHERE hash = ? AND seq IS NOT NULL", &[json!(post)]).unwrap();
   assert!(sent.is_null(), "and was never published");
@@ -86,4 +86,30 @@ fn a_write_through_call_stays_when_its_caller_is_refused_and_one_through_callsyn
     assert_eq!(outcomes(&notes), vec![Ok(()), Ok(()), Err(404)], "{binding}: the close is refused at its place");
     assert_eq!((texts(&jots.store().reader().unwrap()).unwrap(), outcomes(&jots)), (left, posted), "{binding}");
   }
+}
+
+// Sally's close posts to `[jots]`, and a late revocation refuses the close;
+// a power loss takes `[jots]`' commits since, so the post stands applied
+// though its cause failed. As `[jots]` opens it finds the post's cause
+// failed, and runs it again, which refuses it.
+#[test]
+fn a_call_whose_undoing_a_power_loss_lost_follows_its_cause_as_its_store_opens() {
+  let (directory, carbon, identity, room) = room_with_jots();
+  let (notes, jots) = (service(&carbon, &room, "notes"), service(&carbon, &room, "jots"));
+  arrives(&carbon, &notes, json!([{"insert": "allowed"}]), 1);
+  let close = json!({"do": [{"replace": ["allowed", "allowed"]}, {"callsync": "POST [jots]/run", "input": {"do": [{"insert": "closed"}]}}]});
+  on(&carbon, &room, &identity, "POST [notes]/run", close).unwrap();
+  let before = crate::testing::FileCopy::of(jots.store().path());
+  arrives(&carbon, &notes, json!([{"delete": "allowed"}]), 2);
+  assert_eq!(outcomes(&jots), vec![Err(409)]);
+  drop((notes, jots));
+  crate::testing::turn_off(carbon);
+  before.restore();
+
+  let restarted = crate::testing::reopen(&directory);
+  crate::testing::register_notes(&restarted);
+  register_script(&restarted, "jots", &[]);
+  let jots = service(&restarted, &room, "jots");
+  until(|| outcomes(&jots) == vec![Err(409)]);
+  assert_eq!(texts(&jots.store().reader().unwrap()).unwrap(), json!([]));
 }

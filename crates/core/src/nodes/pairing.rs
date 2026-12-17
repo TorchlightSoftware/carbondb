@@ -134,9 +134,9 @@ impl Carbon {
     own.into_iter().chain(network.bootstrap.iter().map(|bootstrap| Reach { node: bootstrap.node.to_string(), relay: bootstrap.relay.to_string() })).collect()
   }
 
-  // Keep a pairing in a channel's log and run it.
+  // Keep a pairing in a channel's log, on disk before its code is shown, and run it.
   fn keep_pairing(self: &Rc<Self>, channel: &Channel, pending: Pending) -> Result<()> {
-    kept(channel.log(), &pending)?;
+    channel.log().on_disk(|log| kept(log, &pending))?;
     self.run_pairing(&channel.id, pending);
     Ok(())
   }

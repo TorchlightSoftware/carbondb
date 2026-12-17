@@ -14,13 +14,15 @@
 //! rebuilt rather than read from a kept WAL: docs/decisions/wal-vs-changesets.md.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use rusqlite::types::Value as Sql;
 use serde_json::Value;
 
 use crate::Db;
 use crate::error::{Result, ServiceError, bad_request};
+use crate::hash::to_hex;
 use crate::ops::reads::{self, Reading};
 use crate::sql::authorizer::{Read, unrecorded};
 use crate::sql::call_window::CallWindow;
@@ -29,12 +31,13 @@ use crate::store::changeset::{Row, Values, change_to, row_as_of};
 use crate::store::scratch::{Declared, Scratch};
 
 // A read as of the place of the op reading: the store as it is now, in one
-// read, the rows it read, and where they are recorded as read.
+// read, the rows it read, each with its hash as it stood, and where they are
+// recorded as read.
 pub struct AsOf {
   now: Reader,
   scratch: Rc<Scratch>,
   reading: Reading,
-  read: RefCell<BTreeSet<Row>>,
+  read: RefCell<BTreeMap<Row, String>>,
 }
 
 impl AsOf {
@@ -42,20 +45,22 @@ impl AsOf {
     AsOf { now, scratch, reading, read: RefCell::default() }
   }
 
-  // The op reading, by its place, and the store it applies in.
-  pub(crate) fn reading(&self) -> &Reading {
-    &self.reading
-  }
-
   // A service's statements, each reading its row as it stood.
   pub fn scoped(&self, window: CallWindow) -> ReadAsOf<'_> {
     ReadAsOf { as_of: self, window }
   }
 
-  // End the read and return the rows it read.
-  pub fn end(&self) -> Result<Vec<Row>> {
+  // End the read and return the rows it read, each with its hash as read.
+  pub fn end(&self) -> Result<Vec<(Row, String)>> {
     self.now.end()?;
     Ok(std::mem::take(&mut *self.read.borrow_mut()).into_iter().collect())
+  }
+
+  // The hash of a row as it stood at the reader's place, as a read of it
+  // then would record it: what a start compares a read record with.
+  pub(crate) fn hash_of(&self, row: &Row) -> Result<String> {
+    let (_, stood) = self.stood(row)?;
+    Ok(row_hash(stood.as_ref()))
   }
 
   // The row a statement looks up by its whole key, or a refusal.
@@ -96,9 +101,30 @@ impl ReadAsOf<'_> {
     if read != [Read::Row(row.clone())] {
       return Err(by_id_only(sql));
     }
-    self.as_of.read.borrow_mut().insert(row);
+    self.as_of.read.borrow_mut().insert(row, row_hash(stood.as_ref()));
     rows
   }
+}
+
+// A row's values as one hash, or the hash of no row when it did not exist:
+// each value by its SQLite type and bytes, length-prefixed, so no two rows
+// hash alike.
+pub(crate) fn row_hash(values: Option<&Values>) -> String {
+  let mut hasher = blake3::Hasher::new_derive_key("carbondb read row hash");
+  for value in values.into_iter().flatten() {
+    let (kind, bytes): (u8, Vec<u8>) = match value {
+      Sql::Null => (0, vec![]),
+      Sql::Integer(number) => (1, number.to_le_bytes().to_vec()),
+      Sql::Real(number) => (2, number.to_bits().to_le_bytes().to_vec()),
+      Sql::Text(text) => (3, text.as_bytes().to_vec()),
+      Sql::Blob(blob) => (4, blob.clone()),
+    };
+    hasher.update(&[kind]);
+    hasher.update(&(bytes.len() as u64).to_le_bytes());
+    hasher.update(&bytes);
+  }
+  hasher.update(&[u8::from(values.is_some())]);
+  to_hex(hasher.finalize().as_bytes())
 }
 
 impl Db for ReadAsOf<'_> {
@@ -152,6 +178,34 @@ mod tests {
       let sql = "SELECT role FROM member WHERE id = ?";
       assert_eq!((read_at(&store, time, sql, &[json!("ann")]), read_at(&store, time, sql, &[json!("bob")])), (ann, bob), "{name}");
     }
+  }
+
+  // A read keeps the hash of each row as it stood, which reading the row as
+  // of the same place gives again, until an op placed before it changes it;
+  // a row that did not exist hashes as none.
+  #[test]
+  fn a_read_keeps_each_rows_hash_as_it_stood_which_reads_again_the_same_until_an_earlier_op_changes_it() {
+    let (_directory, store) = store(MEMBER);
+    apply(&store, &place("grant", 10), "INSERT INTO member VALUES ('ann', 'inviter')");
+    let reading = Reading { place: place("reader", 25), store: "books".into() };
+    let as_of = store.reader_as_of(reading.clone()).unwrap();
+    let window = CallWindow { service: true, op: None, account: None };
+    as_of.scoped(window.clone()).all("SELECT role FROM member WHERE id = ?", &[json!("ann")]).unwrap();
+    as_of.scoped(window).all("SELECT role FROM member WHERE id = ?", &[json!("bob")]).unwrap();
+    let read = as_of.end().unwrap();
+    let hash_now = |row: &Row| {
+      let again = store.reader_as_of(reading.clone()).unwrap();
+      let hash = again.hash_of(row).unwrap();
+      again.end().unwrap();
+      hash
+    };
+    assert!(read.iter().all(|(row, hash)| hash_now(row) == *hash), "the same rows, as they stood");
+    assert_ne!(read[0].1, read[1].1, "a row and none");
+    apply(&store, &place("later", 30), "UPDATE member SET role = NULL WHERE id = 'ann'");
+    assert!(read.iter().all(|(row, hash)| hash_now(row) == *hash), "an op placed after the reader changes nothing it read");
+    apply(&store, &place("earlier", 20), "INSERT INTO member VALUES ('bob', 'member')");
+    let changed: Vec<bool> = read.iter().map(|(row, hash)| hash_now(row) != *hash).collect();
+    assert_eq!(changed, [false, true], "Bob, added before the reader, now stands otherwise");
   }
 
   // A row read at 15, between an op at 10 and one at 20, answers as the

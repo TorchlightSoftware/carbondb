@@ -175,7 +175,7 @@ fn identities_join_channels_both_ways_and_a_members_new_device_follows_its_list(
 
 // The devices a channel revoked, on a device.
 fn revoked_devices(carbon: &Rc<crate::Carbon>, channel: &str) -> Vec<String> {
-  carbon.opened(channel).and_then(|store| store.channel.access().ok()).map(|access| access.revoked_devices().into_iter().collect()).unwrap_or_default()
+  carbon.opened(channel).and_then(|store| carbon.access(&store.channel).ok()).map(|access| access.revoked_devices().into_iter().collect()).unwrap_or_default()
 }
 
 #[test]

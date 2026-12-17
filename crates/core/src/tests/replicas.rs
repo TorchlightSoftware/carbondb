@@ -4,8 +4,7 @@
 use super::*;
 use crate::ops::op::stamp;
 use crate::ops::oplog::LogRow;
-use crate::channels::service::Runs;
-use crate::testing::{now, register_script};
+use crate::testing::{founding, joined, now, opened, published, received, register_script};
 use crate::{Call, Carbon, ServiceStore};
 
 const ROOM: &str = "room";
@@ -28,23 +27,25 @@ fn script(time: u64, steps: Value) -> Made {
   made(time, if time.is_multiple_of(2) { "phone" } else { "laptop" }, "POST [notes]/run", json!({"do": steps}))
 }
 
-// The row an op travels as, stamped with the version of its service this replica runs.
+// The row an op travels as, as its device published it, stamped with the
+// version of its service this replica runs.
 fn row(carbon: &Carbon, made: &Made) -> LogRow {
   let call = Call::from_key(made.key).unwrap();
   let actor = Actor { identity: Some("alice".into()), device: Some(made.device.into()) };
-  LogRow::new(stamp(&actor, &call, &made.input, &carbon.services().version("notes"), made.time))
+  published(stamp(&actor, &call, &made.input, &carbon.services().version("notes"), made.time))
 }
 
-// A fresh replica holding the room, a channel with a `[notes]` service.
+// A fresh replica that joined the room, a channel naming a `[notes]` service,
+// before any op a test makes.
 fn device() -> (tempfile::TempDir, Rc<Carbon>) {
   let (directory, carbon) = carbon();
-  let room = carbon.create_channel(ROOM, "alice").unwrap();
-  carbon.create_service(&room, NOTES, Runs { package: "notes".into(), name: "notes".into() }).unwrap();
+  let room = joined(&carbon, ROOM, "alice", &founding(&carbon, ROOM, &["notes"], 1));
+  opened(&carbon, &room, "notes");
   (directory, carbon)
 }
 
 fn receive(carbon: &Rc<Carbon>, row: LogRow) {
-  carbon.receive_in(&carbon.opened(NOTES).unwrap(), row).unwrap();
+  received(carbon, ROOM, row);
 }
 
 // A replica that received these rows in this order.
@@ -212,7 +213,7 @@ fn a_call_made_after_receiving_an_op_sorts_after_it() {
   call_now(&carbon, &space, &Actor { identity: Some("alice".into()), device: Some("pixel".into()) }, "POST [notes]/run", json!({"do": [{"read": true}]})).unwrap();
   let ops = entries(&space);
   assert!(ops[1].time > future);
-  assert_eq!(results::of(space.store(), &ops[1].hash).unwrap(), Some(OpResult { outcome: Outcome::Applied, output: json!([["a"]]), calls: json!([]) }));
+  assert_eq!(results::of(space.store(), &ops[1].hash).unwrap(), Some(OpResult::applied(json!([["a"]]), json!([]))));
 }
 
 #[test]

@@ -10,19 +10,23 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use carbondb_svc_channel::horizons::{Head, Horizon, Policy, Proposal, Signed, endorsing};
 
-use super::access::{NOTES, ROOM, Sent, holding_room, note, replica_of, row, sent, settles_on, state};
+use super::access::{ROOM, Sent, holding_room, note, replica_of, row, sent, settles_on, state};
 use super::*;
 use crate::keys::{self, KeyPair};
 use crate::ops::oplog::LogRow;
-use crate::testing::{Timers, awaited, carbon, found, later, on, on_awaited, relay, syncing_timed, until, until_within};
+use crate::testing::{Timers, awaited, carbon, found, later, on, on_awaited, opened, received, relay, syncing_timed, until, until_within};
 use crate::Carbon;
+
+// When alice, the room's one manager, names its `[notes]` from another of
+// her devices: after every horizon a test makes, so none refuses it.
+const NAMED: u64 = 1_000;
 
 // A replica of the room held by an identity founded on it, as every device
 // holds a channel, so it knows which ops are its own.
 fn device() -> (tempfile::TempDir, Rc<Carbon>) {
   let (directory, carbon) = carbon();
   let bea = found(&carbon, "bea", &[]);
-  holding_room((directory, carbon), &bea.id)
+  holding_room((directory, carbon), &bea.id, ("alice", NAMED))
 }
 
 // Alice's phone: the room's origin device, and so the one voter on its first horizon.
@@ -87,7 +91,7 @@ fn a_horizon_without_a_majority_refuses_nothing() {
   let horizon = phone.horizon(&hash, 50, &[(&phone.key.public, 1)], (100, 2), &[&stranger]);
   let ops = [origin, note(10, phone.at(1), "before"), note(20, ("alice", "laptop", 0), "offline"), horizon];
   let settled = settles_on(device, "no majority", &ops, json!(["before", "offline"]), json!([]));
-  let horizon = settled["settled"][0].as_array().unwrap().last().unwrap().clone();
+  let horizon = settled["settled"][0].as_array().unwrap().iter().find(|op| op[0] == "POST [channel]/horizon").unwrap().clone();
   assert_eq!(horizon[2], json!(["error", ["service", "NO_MAJORITY"]]));
 }
 
@@ -100,10 +104,7 @@ fn the_device_whose_op_a_horizon_refused_notes_it() {
   let origin = phone.origin();
   let hash = row(&carbon, &origin).op.hash;
   let rows: Vec<LogRow> = [origin, note(20, ("bea", &own.device, 0), "offline"), phone.horizon(&hash, 50, &[(&phone.key.public, 0)], (100, 1), &[&phone.key])].iter().map(|sent| row(&carbon, sent)).collect();
-  for row in &rows {
-    let store = if row.op.key.contains("[channel]") { ROOM } else { NOTES };
-    carbon.receive_in(&carbon.opened(store).unwrap(), row.clone()).unwrap();
-  }
+  rows.iter().for_each(|row| received(&carbon, ROOM, row.clone()));
   let settled = state(&carbon);
   assert_eq!(noted(&settled), vec![json!(["error", ["core", "BEHIND_HORIZON"]])]);
 }
@@ -120,15 +121,16 @@ fn behind_a_decided_horizon_a_replica_prunes_its_history_and_keeps_its_tables_an
   let (_directory, author) = device();
   let rows: Vec<LogRow> = ops.iter().map(|sent| row(&author, sent)).collect();
   let (_replica, carbon) = replica_of(device, &rows.iter().collect::<Vec<_>>());
-  let (room, notes) = (carbon.opened(ROOM).unwrap(), carbon.opened(NOTES).unwrap());
+  let room = carbon.opened(ROOM).unwrap();
+  let notes = opened(&carbon, &room.channel, "notes");
   until(|| crate::ops::pointers::next_pending(room.store()).unwrap().is_none() && crate::ops::pointers::next_pending(notes.store()).unwrap().is_none());
   // Each store's running cell hash, and the hash of its tables read whole.
   let hashes = || -> Vec<_> { [&room, &notes].iter().map(|store| (results::cells_as_of(store.store(), None).unwrap(), store.store().cell_hash().unwrap())).collect() };
   let before = hashes();
   carbon.prune(&room.channel).unwrap();
   let held: BTreeSet<String> = oplog::rows(room.channel.log()).unwrap().into_iter().map(|row| row.op.key).collect();
-  assert_eq!(held, ["POST [channel]/horizon", "POST [notes]/run"].iter().map(|key| key.to_string()).collect(), "the origin and the note before the horizon are pruned; the refused note, the horizon and the note after stay");
-  assert_eq!(oplog::rows(room.channel.log()).unwrap().len(), 3);
+  assert_eq!(held, ["POST [channel]/horizon", "POST [channel]/services", "POST [notes]/run"].iter().map(|key| key.to_string()).collect(), "the origin and the note before the horizon are pruned; the refused note, the horizon, the note after and the naming of [notes] stay");
+  assert_eq!(oplog::rows(room.channel.log()).unwrap().len(), 4);
   assert_eq!(texts(&notes.store().reader().unwrap()).unwrap(), json!(["after", "before"]), "pruning removes history, not data");
   assert_eq!(hashes(), before, "each store's running cell hash folds in what was pruned, and its tables are as they were");
   assert_eq!(before[1].0, before[1].1, "the notes' running hash is the hash of their tables");

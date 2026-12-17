@@ -1,8 +1,8 @@
 //! A service's store on this device: the file holding its tables and the
-//! core's record of what it did with each op addressed to it, its pointers
-//! into its channel's log and its results; the service that runs in it, the
-//! name its channel calls it by and the channel it belongs to; its OpWriter,
-//! the callers waiting on its ops, and its RunState.
+//! core's record of what it did with each op addressed to it: a row for each,
+//! pending until it settles, and the rows it wrote and read; the service that
+//! runs in it, the name its channel calls it by and the channel it belongs
+//! to; its OpWriter, the callers waiting on its ops, and its RunState.
 //!
 //! A service's ops apply one at a time, each in its transaction in this file:
 //! one store, one writer. Different services apply side by side, though their
@@ -31,12 +31,13 @@ use crate::calls::call::address;
 use crate::{Call, Db};
 use carbondb_service_bindings::migrations::Migration;
 
-// The core's own tables in every service's store, its pointers and results,
+// The core's own tables in every service's store, its ops' rows and results,
 // as forward-only migrations. Each name carries its set, since the system's
 // store tracks the system database's migrations beside these.
 pub const MIGRATIONS: &[Migration] = &[
   ("store/0001_pointers_and_results", include_str!("../../migrations/store/0001_pointers_and_results.sql")),
   ("store/0002_rows_written", include_str!("../../migrations/store/0002_rows_written.sql")),
+  ("store/0003_reads", include_str!("../../migrations/store/0003_reads.sql")),
 ];
 
 // Where a space is in applying its ops: initializing until its package is

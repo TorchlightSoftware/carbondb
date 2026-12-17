@@ -39,7 +39,7 @@ impl Carbon {
   // lacks, and remove those the channel revoked.
   pub(crate) fn converge_members(self: &Rc<Self>, space: &str) {
     let Some(followed) = self.followed(space) else { return };
-    let planned = self.managed_members(space, &followed.identity).and_then(|members| Ok((members, self.channel(space)?.access()?.revoked_devices())));
+    let planned = self.managed_members(space, &followed.identity).and_then(|members| Ok((members, self.access(self.channel(space)?.as_ref())?.revoked_devices())));
     let (members, revoked) = match planned {
       Ok((Some(members), revoked)) => (members, revoked),
       Ok((None, _)) => return,

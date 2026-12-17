@@ -30,7 +30,6 @@ use serde_json::json;
 
 use crate::Db;
 use crate::error::{Result, internal, sqlite};
-use crate::ops::prune::{self, Pruned};
 use crate::ops::rewind;
 use crate::store::Store;
 
@@ -45,30 +44,11 @@ pub fn build(store: &Path, into: &Path, as_of: u64) -> Result<String> {
   let copy = Store::open(into)?;
   let later = rewind::placed_from(&copy, as_of)?;
   copy.write(|copy| later.iter().rev().try_for_each(|op| copy.undo(&op.changeset)))?;
-  ["carbon_result", "carbon_pointer", "carbon_write"].iter().try_for_each(|table| copy.run(&format!("DELETE FROM {table}"), &[]).map(|_| ()))?;
+  ["carbon_result", "carbon_write", "carbon_read"].iter().try_for_each(|table| copy.run(&format!("DELETE FROM {table}"), &[]).map(|_| ()))?;
   let cells = copy.cell_hash()?.to_hex();
   copy.run("INSERT OR REPLACE INTO carbon_base (one, cells) VALUES (1, ?)", &[json!(cells)])?;
   copy.run_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE")?;
   Ok(cells)
-}
-
-// The ops a log holds that a horizon's cutlines cover, with their device:
-// each device's up to its cutline, which a snapshot at the horizon holds.
-pub fn covered(log: &dyn Db, cutline: &BTreeMap<String, u64>) -> Result<Vec<(String, Option<String>)>> {
-  let rows = log.all("SELECT o.hash, o.device FROM carbon_oplog o JOIN json_each(?) cut ON cut.key = o.device WHERE o.seq <= cut.value", &[json!(json!(cutline).to_string())])?;
-  Ok(rows.iter().map(|row| (row["hash"].as_str().unwrap_or_default().to_string(), row["device"].as_str().map(str::to_string))).collect())
-}
-
-// Start a channel's log from a snapshot at a horizon, in one transaction:
-// drop the ops its cutlines cover, recording the horizon as pruned behind,
-// and forget what became of the ops addressed to the stores replaced, which
-// run again on them.
-pub fn start_log(log: &dyn Db, covered: &[String], pruned: &Pruned, replaced: &[String]) -> Result<()> {
-  prune::drop_from_log(log, covered, pruned)?;
-  let rerun = "SELECT hash FROM carbon_oplog WHERE service IN (SELECT value FROM json_each(?))";
-  let replaced = json!(json!(replaced).to_string());
-  log.run(&format!("DELETE FROM carbon_read WHERE reader IN ({rerun})"), std::slice::from_ref(&replaced))?;
-  log.run(&format!("DELETE FROM carbon_outcome WHERE hash IN ({rerun})"), std::slice::from_ref(&replaced)).map(|_| ())
 }
 
 // Check a snapshot of a store against the cell hash a horizon's endorsers signed for it.
@@ -133,7 +113,7 @@ mod tests {
     assert_eq!(build(store.path(), &into, 25).unwrap(), signed, "the hash as of 25");
     let snapshot = Store::open(&into).unwrap();
     assert_eq!(snapshot.all("SELECT id, text FROM note ORDER BY id", &[]).unwrap(), vec![json!({"id": "a", "text": "one"}), json!({"id": "b", "text": "two"})]);
-    assert_eq!(snapshot.all("SELECT hash FROM carbon_result UNION ALL SELECT hash FROM carbon_pointer", &[]).unwrap(), Vec::<serde_json::Value>::new(), "no record of results");
+    assert_eq!(snapshot.all("SELECT hash FROM carbon_result UNION ALL SELECT hash FROM carbon_write", &[]).unwrap(), Vec::<serde_json::Value>::new(), "no record of results");
     assert_eq!(crate::ops::results::cells_as_of(&snapshot, None).unwrap().to_hex(), signed, "its cell hash starts from its tables");
     assert!(check(&into, &signed).is_ok());
     assert!(check(&into, &crate::store::cells::CellHash::empty().to_hex()).is_err(), "another hash");

@@ -30,7 +30,7 @@
 //! failure, like an I/O error or corruption, and it is recorded here so the
 //! space stops whatever the statement's caller does with the error.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -59,7 +59,7 @@ use crate::sql::authorizer::{Read, Shared, start_reading, stop_reading, unrecord
 use crate::error::{Result, ServiceError, bad_request, is_system_failure, sqlite, system_failure};
 
 // The core's own record of a space, which no rewind undoes.
-const UNRECORDED: [&str; 5] = ["carbon_pointer", "carbon_result", "carbon_write", "carbon_base", MIGRATED];
+const UNRECORDED: [&str; 5] = ["carbon_result", "carbon_write", "carbon_read", "carbon_base", MIGRATED];
 
 // Where a file tracks the migrations of the core's own tables.
 const MIGRATED: &str = "carbon_migrations";
@@ -85,12 +85,19 @@ pub struct Store {
   failure: Failure,
   statements: Rc<Statements>,
   scratch: Rc<Scratch>,
+  // Whether every commit waits until it is on disk, as the system database's
+  // do; otherwise only those made `on_disk`.
+  every_commit_on_disk: Cell<bool>,
 }
 
 impl Store {
+  // A file at `synchronous = NORMAL` in WAL mode: a commit does not wait for
+  // the disk, and a power loss may lose the file's last commits, never
+  // corrupting it. What the device tells someone else is committed `on_disk`.
   pub fn open(path: &Path) -> Result<Store> {
     let connection = Connection::open(path).map_err(sqlite)?;
     connection.busy_timeout(Duration::ZERO).map_err(sqlite)?;
+    connection.pragma_update(None, "synchronous", "normal").map_err(sqlite)?;
     #[cfg(test)]
     tuning::apply(&connection)?;
     connection.pragma_update(None, "journal_mode", "wal").map_err(sqlite)?;
@@ -98,7 +105,40 @@ impl Store {
     let access = guard(&connection)?;
     let failure = Failure::default();
     let scratch = Rc::new(Scratch::open(Rc::clone(&failure))?);
-    Ok(Store { path: path.to_path_buf(), writer: Writer::new(connection, |_| RefCell::default()), access, failure, statements: Rc::default(), scratch })
+    let writer = Writer::new(connection, |_| RefCell::default());
+    Ok(Store { path: path.to_path_buf(), writer, access, failure, statements: Rc::default(), scratch, every_commit_on_disk: Cell::new(false) })
+  }
+
+  // From now on every commit waits until it is on disk: for a file that
+  // changes rarely and holds what nothing else can rebuild, as the system
+  // database holds the device's keys.
+  pub fn every_commit_on_disk(&self) -> Result<()> {
+    self.every_commit_on_disk.set(true);
+    batch(self.connection(), &self.failure, "PRAGMA synchronous = FULL")
+  }
+
+  // Run work whose commits must be on disk before the device tells anyone
+  // of them: each commit it makes waits for the disk, which in WAL mode puts
+  // every earlier commit of the file there too. Made between transactions,
+  // since SQLite changes how a file syncs only outside one.
+  pub fn on_disk<T>(&self, work: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+    if self.every_commit_on_disk.get() {
+      return work(self);
+    }
+    batch(self.connection(), &self.failure, "PRAGMA synchronous = FULL")?;
+    let done = work(self);
+    let restored = batch(self.connection(), &self.failure, "PRAGMA synchronous = NORMAL");
+    done.and_then(|done| restored.map(|_| done))
+  }
+
+  // SQLite's WAL checkpoint, waiting on no reader: whether every commit made
+  // so far is now in the database file and on disk, which at NORMAL a
+  // completed checkpoint syncs. A reader holding an older snapshot can leave
+  // it short of the newest commits; a later checkpoint finishes them.
+  pub fn checkpoint(&self) -> Result<bool> {
+    let counts = self.connection().query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| Ok((row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)));
+    let (logged, checkpointed) = checked(&self.failure, counts)?;
+    Ok(logged == checkpointed)
   }
 
   pub fn path(&self) -> &Path {
@@ -453,15 +493,45 @@ mod tests {
     db.all("SELECT id FROM message ORDER BY id", &[]).unwrap().into_iter().map(|row| row["id"].clone()).collect()
   }
 
+  // How a store syncs its commits, as SQLite numbers it: 1 is NORMAL, 2 FULL.
+  fn synchronous(store: &Store) -> Value {
+    store.get("SELECT synchronous FROM pragma_synchronous", &[]).unwrap()["synchronous"].clone()
+  }
+
   #[test]
   fn a_store_opened_with_pragmas_set_for_a_test_takes_them_and_the_next_does_not() {
     let directory = crate::testing::directory();
-    let pragmas = [("page_size".to_string(), "8192".to_string()), ("synchronous".to_string(), "normal".to_string())].into();
+    let pragmas = [("page_size".to_string(), "8192".to_string()), ("synchronous".to_string(), "full".to_string())].into();
     let tuned = tuning::with(&pragmas, || Store::open(&directory.path().join("tuned.db")).unwrap());
     let plain = Store::open(&directory.path().join("plain.db")).unwrap();
     let read = |store: &Store| store.get("SELECT page_size, synchronous FROM pragma_page_size, pragma_synchronous", &[]).unwrap();
-    assert_eq!(read(&tuned), json!({"page_size": 8192, "synchronous": 1}), "NORMAL is 1");
-    assert_eq!(read(&plain), json!({"page_size": 4096, "synchronous": 2}), "FULL, SQLite's default, is 2");
+    assert_eq!(read(&tuned), json!({"page_size": 8192, "synchronous": 2}));
+    assert_eq!(read(&plain), json!({"page_size": 4096, "synchronous": 1}));
+  }
+
+  #[test]
+  fn a_store_commits_at_normal_but_on_disk_at_full_and_every_commit_once_asked() {
+    let (_directory, store) = store();
+    assert_eq!(synchronous(&store), json!(1));
+    let during = store.on_disk(|store| store.run("INSERT INTO message (id) VALUES ('m1')", &[]).map(|_| synchronous(store))).unwrap();
+    assert_eq!((during, synchronous(&store)), (json!(2), json!(1)));
+    store.every_commit_on_disk().unwrap();
+    store.on_disk(|store| store.run("INSERT INTO message (id) VALUES ('m2')", &[])).unwrap();
+    assert_eq!(synchronous(&store), json!(2));
+  }
+
+  #[test]
+  fn a_checkpoint_tells_whether_every_commit_is_on_disk_and_a_reader_can_hold_it_short() {
+    let (_directory, store) = store();
+    store.run("INSERT INTO message (id) VALUES ('m1')", &[]).unwrap();
+    assert!(store.checkpoint().unwrap());
+    let reader = store.reader().unwrap();
+    reader.get("SELECT id FROM message", &[]).unwrap();
+    store.run("INSERT INTO message (id) VALUES ('m2')", &[]).unwrap();
+    store.run("INSERT INTO message (id) VALUES ('m3')", &[]).unwrap();
+    assert!(!store.checkpoint().unwrap(), "the reader's snapshot holds the newest commits back");
+    reader.end().unwrap();
+    assert!(store.checkpoint().unwrap());
   }
 
   // A case of `run`: its SQL and parameters, the rows it changed or the status

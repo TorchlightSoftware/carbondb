@@ -72,7 +72,7 @@ impl Carbon {
     self.round_ended(&channel.id);
   }
 
-  fn follow_horizons(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
+  pub(crate) fn follow_horizons(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
     let horizons = self.horizons(channel)?;
     if let Some(undone) = self.undone_behind(channel, &horizons)? {
       let failure = internal(format!("Horizon {undone}, which this device pruned behind, no longer holds: the channel starts again from a snapshot"));
@@ -81,7 +81,10 @@ impl Carbon {
       return Ok(());
     }
     let Some(as_of) = horizons.as_of() else { return Ok(()) };
-    let refused: Vec<_> = oplog::applied_before(channel.log(), as_of)?.into_iter().filter(|row| horizons.refuses(row).is_some()).collect();
+    let placed = oplog::placed_before(channel.log(), as_of)?;
+    let outcomes = self.outcomes_of(channel, &placed)?;
+    let applied = oplog::settled(placed, &outcomes).into_iter().filter(|(_, outcome)| outcome.applied());
+    let refused: Vec<_> = applied.map(|(row, _)| row).filter(|row| horizons.refuses(row).is_some()).collect();
     self.take_up_again(channel, &refused)
   }
 
@@ -93,7 +96,7 @@ impl Carbon {
     if horizons.holds(&pruned.horizon) {
       return Ok(None);
     }
-    let failed = matches!(oplog::outcome(channel.log(), &pruned.op)?, Some(Outcome::Error | Outcome::Denied));
+    let failed = matches!(results::outcome(self.store(&channel.id)?.store(), &pruned.op)?, Some(Outcome::Error | Outcome::Denied));
     let excluded = self.read_tables(&channel.id, |db| Ok(!db.get("SELECT 1 AS present FROM horizon WHERE hash = ? AND holds = 0", &[json!(pruned.horizon)])?.is_null()))?;
     Ok((failed || excluded).then_some(pruned.horizon))
   }
@@ -128,30 +131,20 @@ impl Carbon {
       return Ok(false);
     }
     let own = self.device_in(channel)?;
-    let Some(prunable) = prune::prunable(log, &last.cutline, own.as_deref())? else { return Ok(false) };
-    let hashes: Vec<String> = prunable.into_iter().map(|(hash, _)| hash).collect();
-    let pruned = Pruned { horizon: last.hash.clone(), op: recorded_horizon(log, &last.hash)?.0 };
+    let covered = prune::covered(log, &last.cutline)?;
+    let outcomes = self.outcomes_of(channel, &covered)?;
+    let Some(hashes) = prune::prunable(&covered, &outcomes, own.as_deref()) else { return Ok(false) };
+    let pruned = Pruned { horizon: last.hash.clone(), op: recorded_horizon(log, self.store(&channel.id)?.store(), &last.hash)?.0, as_of: last.as_of };
     self.forget_errors(channel, &hashes)?;
-    log.write(|log| prune::drop_from_log(log, &hashes, &pruned))?;
-    self.prune_stores(channel, &stores, last.as_of)?;
+    // On disk before any store prunes: a store pruned behind a log that still
+    // held the ops would point to them again and run them twice.
+    log.on_disk(|log| log.write(|log| prune::drop_from_log(log, &hashes, &pruned)))?;
+    stores.iter().try_for_each(|store| prune_store(channel, store, last.as_of))?;
     Ok(true)
   }
 
-  // Drop from each store the results of the ops placed before a horizon's
-  // `as_of` that the log no longer holds, so a prune a crash cut short ends
-  // at the next.
-  fn prune_stores(self: &Rc<Self>, channel: &Channel, stores: &[Rc<ServiceStore>], as_of: u64) -> Result<()> {
-    for store in stores {
-      let pointed = results::pointed_before(store.store(), as_of)?;
-      let logged = oplog::logged(channel.log(), &pointed)?;
-      let gone: Vec<String> = pointed.into_iter().filter(|hash| !logged.contains(hash)).collect();
-      store.store().write(|db| results::prune(db, &gone))?;
-    }
-    Ok(())
-  }
-
   // Every store of a channel, opened: the replicated ones, and its local services'.
-  fn stores_in(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<Vec<Rc<ServiceStore>>> {
+  pub(crate) fn stores_in(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<Vec<Rc<ServiceStore>>> {
     let local = LOCAL.iter().map(|package| self.named_store(channel, &format!("@{package}")));
     self.replicated_stores_in(channel)?.into_iter().map(Ok).chain(local).collect()
   }
@@ -171,12 +164,26 @@ impl Carbon {
   }
 }
 
+// Drop from a store the results of the ops placed before a horizon's
+// `as_of` that the log no longer holds: pruned from the log, they are
+// pruned here too, also when a prune a crash cut short ends as the store
+// opens (`crate::calls::recovery`).
+pub(crate) fn prune_store(channel: &Channel, store: &ServiceStore, as_of: u64) -> Result<()> {
+  let pointed = results::pointed_before(store.store(), as_of)?;
+  let logged = oplog::logged(channel.log(), &pointed)?;
+  let gone: Vec<String> = pointed.into_iter().filter(|hash| !logged.contains(hash)).collect();
+  store.store().write(|db| results::prune(db, &gone)).map(|_| ())
+}
+
 // The op that recorded a decided horizon, and the horizon as it recorded
 // it, with its endorsements: found by its proposal's hash among the ops that
-// applied, since another minting the same one fails.
-pub(crate) fn recorded_horizon(log: &dyn crate::Db, horizon: &str) -> Result<(String, Horizon)> {
-  let rows = log.all("SELECT hash, input FROM carbon_oplog JOIN carbon_outcome USING (hash) WHERE key = ? AND outcome = 'applied'", &[json!(HORIZON)])?;
-  for row in rows {
+// applied in `[channel]`, since another minting the same one fails.
+pub(crate) fn recorded_horizon(log: &dyn crate::Db, channel_store: &dyn crate::Db, horizon: &str) -> Result<(String, Horizon)> {
+  let rows = log.all("SELECT hash, input FROM carbon_oplog WHERE key = ?", &[json!(HORIZON)])?;
+  let hashes: Vec<String> = rows.iter().filter_map(|row| row["hash"].as_str().map(str::to_string)).collect();
+  let outcomes = results::outcomes(channel_store, &hashes)?;
+  let applied = rows.into_iter().filter(|row| outcomes.get(row["hash"].as_str().unwrap_or_default()).is_some_and(|outcome| outcome.applied()));
+  for row in applied {
     let input: serde_json::Value = serde_json::from_str(row["input"].as_str().unwrap_or("null"))?;
     // An op that recorded no horizon has an input that is none.
     if let Ok(recorded) = serde_json::from_value::<Horizon>(input)

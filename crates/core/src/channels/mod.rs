@@ -161,10 +161,11 @@ impl Carbon {
     Ok(created)
   }
 
-  // Keep a store open, pointing to every op its channel's log addresses to it.
-  fn keep(&self, store: &Rc<ServiceStore>) -> Result<()> {
+  // Keep a store open, in line with its channel's log and pointing to every
+  // op it addresses to it (`crate::calls::recovery`).
+  fn keep(self: &Rc<Self>, store: &Rc<ServiceStore>) -> Result<()> {
     self.open.stores.borrow_mut().insert(store.id.clone(), Rc::clone(store));
-    crate::calls::dispatch::take_up(store)
+    self.recover(store)
   }
 
   // The store a call reaches from a store or a channel: the store itself when
@@ -195,10 +196,21 @@ impl Carbon {
     }
   }
 
-  // Delete this device's copy of a service: closed, and its file removed.
-  pub(crate) fn forget_store(&self, id: &str) -> Result<()> {
-    let removed = self.open.stores.borrow_mut().remove(id);
-    removed.map_or(Ok(()), |store| remove_files(store.channel.store_path(id)))
+  // Delete this device's copy of a service: closed for good, and its file removed.
+  pub(crate) fn forget_store(self: &Rc<Self>, id: &str) -> Result<()> {
+    self.close_for_good(id).map_or(Ok(()), |store| remove_files(store.channel.store_path(id)))
+  }
+
+  // Close a store this device no longer keeps, if it is open: it stops, so
+  // nothing runs on it again and whoever waits on it is answered, and a run
+  // under way meets its failure as it ends, keeping nothing, not even a note
+  // in `[@error]`, which would open that store again.
+  fn close_for_good(self: &Rc<Self>, id: &str) -> Option<Rc<ServiceStore>> {
+    let closed = self.open.stores.borrow_mut().remove(id)?;
+    let gone = not_found(format!("{id} is no longer on this device"));
+    closed.store().fail(gone.clone());
+    self.stop(&closed, gone);
+    Some(closed)
   }
 
   // Replace this device's copy of a store of a channel with a file, as a
@@ -209,27 +221,31 @@ impl Carbon {
     self.starting_now(id, None);
     let path = channel.store_path(id);
     remove_files(path.clone())?;
-    std::fs::rename(with, &path).map_err(|error| bad_request(format!("Cannot move {} to {}: {error}", with.display(), path.display())))
+    std::fs::rename(with, &path).map_err(|error| bad_request(format!("Cannot move {} to {}: {error}", with.display(), path.display())))?;
+    on_disk(&path)
   }
 
   // Delete this device's copy of a channel: its log and every store of it
   // removed, and its p2panda space no longer followed.
-  pub(crate) fn forget_channel(&self, id: &str) -> Result<()> {
+  pub(crate) fn forget_channel(self: &Rc<Self>, id: &str) -> Result<()> {
     self.unfollow(id);
     let removed = self.open.channels.borrow_mut().remove(id);
     let Some(channel) = removed else { return Ok(()) };
     stores_of(&channel)?.iter().try_for_each(|store| {
-      self.open.stores.borrow_mut().remove(store);
+      self.close_for_good(store);
       remove_files(channel.store_path(store))
     })?;
     remove_files(channel::log_path(channel.directory(), id))
   }
 
   // Delete everything of an identity on this device: its open channels, and its directory.
-  pub(crate) fn forget_identity(&self, identity: &str) -> Result<()> {
+  pub(crate) fn forget_identity(self: &Rc<Self>, identity: &str) -> Result<()> {
     let held: Vec<String> = self.open.channels.borrow().values().filter(|channel| channel.identity.as_deref() == Some(identity)).map(|channel| channel.id.clone()).collect();
     held.iter().try_for_each(|channel| self.forget_channel(channel))?;
-    self.open.stores.borrow_mut().retain(|_, store| store.channel.identity.as_deref() != Some(identity));
+    let open: Vec<String> = self.open.stores.borrow().values().filter(|store| store.channel.identity.as_deref() == Some(identity)).map(|store| store.id.clone()).collect();
+    open.iter().for_each(|store| {
+      self.close_for_good(store);
+    });
     let directory = self.directory_of(Some(identity));
     match directory.exists() {
       true => std::fs::remove_dir_all(&directory).map_err(|error| bad_request(format!("Cannot delete {}: {error}", directory.display()))),
@@ -238,7 +254,7 @@ impl Carbon {
   }
 
   // Delete what a refused op's first run created, by the `create` effects it made.
-  pub(crate) fn unmake(&self, made: &[Made]) -> Result<()> {
+  pub(crate) fn unmake(self: &Rc<Self>, made: &[Made]) -> Result<()> {
     let created = made.iter().filter(|made| made.name == "create").filter_map(|made| made.output.as_ref().ok());
     created.into_iter().try_for_each(|created| match (created["space"].as_str(), created["channel"].as_bool()) {
       (Some(id), Some(true)) => self.forget_channel(id),
@@ -270,7 +286,7 @@ impl Carbon {
   }
 
   // A received row for a store this device holds: logged and applied in its turn, unless the store is stopped.
-  pub(crate) fn receive_in(self: &Rc<Self>, store: &Rc<ServiceStore>, row: LogRow) -> Result<()> {
+  fn receive_in(self: &Rc<Self>, store: &Rc<ServiceStore>, row: LogRow) -> Result<()> {
     crate::calls::dispatch::accepting(store)?;
     self.clock.observe(row.op.time);
     self.log(store, row);
@@ -323,7 +339,18 @@ fn remove_files(path: PathBuf) -> Result<()> {
   Ok(())
 }
 
+// Put a file moved into place on disk, and its name in its directory, before
+// anything records that it is there.
+fn on_disk(path: &std::path::Path) -> Result<()> {
+  let synced = |file: &std::path::Path| std::fs::File::open(file).and_then(|opened| opened.sync_all());
+  let directory = path.parent().unwrap_or(std::path::Path::new("."));
+  synced(path).and_then(|_| synced(directory)).map_err(|error| bad_request(format!("Cannot put {} on disk: {error}", path.display())))
+}
+
+// The code of the error an op is refused with once the op whose call made it has failed.
+pub(crate) const CAUSE_FAILED: &str = "CAUSE_FAILED";
+
 // Why an op is refused once the op whose call made it has failed.
 pub(crate) fn cause_failed(cause: &str) -> ServiceError {
-  ServiceError::new(409, "CAUSE_FAILED", format!("The op whose call made this one, {cause}, failed"))
+  ServiceError::new(409, CAUSE_FAILED, format!("The op whose call made this one, {cause}, failed"))
 }

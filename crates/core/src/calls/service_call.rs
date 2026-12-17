@@ -18,8 +18,8 @@
 //!   write is the same message, bound to the op making it, its cause, which it
 //!   follows. A read runs on every run, once the service read has applied
 //!   every op before the caller's place, each row read as it stood then, and
-//!   is kept in the service read as read by the caller's op (`ops::reads`), so
-//!   an op applied there at an earlier place re-runs it. A read made in a GET,
+//!   is kept with the caller's op's result, in its own store (`ops::reads`),
+//!   so an op applied in the service read at an earlier place re-runs it. A read made in a GET,
 //!   outside any op, reads as things stand, and the tables it read are kept
 //!   in the GET's run, so a watch on the GET runs again when one is written.
 //!
@@ -44,7 +44,7 @@ use crate::calls::watch::{StoreTable, WatchId};
 use crate::error::{Result, ServiceError, bad_request, conflict, forbidden, from_service, internal, timed_out};
 use crate::services::error::By;
 use crate::ops::effects::{EffectLog, Turn};
-use crate::ops::reads::{self, Reading};
+use crate::ops::reads::{ReadRecord, Reading};
 use crate::services::quota::Account;
 use crate::channels::service::ServiceStore;
 use crate::sql::call_window::CallWindow;
@@ -121,8 +121,11 @@ pub(crate) struct Run {
   // as of, and who they are kept as read by.
   pub(crate) reading: Option<Reading>,
   // The tables a GET's `callsync` reads read in other services, by store,
-  // which its watch runs again on; an op's are kept in the service read.
+  // which its watch runs again on.
   pub(crate) callsync_reads: Rc<RefCell<Vec<StoreTable>>>,
+  // The rows an op's `callsync` reads read in other services, kept with its
+  // result in its own store (`crate::ops::reads`).
+  pub(crate) read_records: Rc<RefCell<Vec<ReadRecord>>>,
 }
 
 pub struct ServiceCall {
@@ -347,11 +350,16 @@ impl ServiceCall {
   }
 
   // End a `callsync` read. One as of an op's place keeps the rows it read in
-  // the service read, as read by that op; one made in a GET, outside any op,
-  // keeps the tables it read in the run, for the GET's watch.
+  // the run, with the hash of each as read, for the op's result; one made in
+  // a GET, outside any op, keeps the tables it read in the run, for the
+  // GET's watch.
   fn keep_reads(&self, target: &ServiceStore, conn: &Conn) -> Result<()> {
     match conn {
-      Conn::AsOf(as_of) => reads::record(target.channel.log(), &target.id, &as_of.end()?, as_of.reading()),
+      Conn::AsOf(as_of) => {
+        let read = as_of.end()?.into_iter().map(|(row, row_hash)| ReadRecord { read_store: target.id.clone(), row, row_hash });
+        self.run.read_records.borrow_mut().extend(read);
+        Ok(())
+      }
       Conn::Reader(reader) => {
         let tables = tables_read(&reader.end()?);
         self.run.callsync_reads.borrow_mut().extend(tables.into_iter().map(|table| (target.id.clone(), table)));

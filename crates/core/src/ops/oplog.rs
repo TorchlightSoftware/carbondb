@@ -3,9 +3,9 @@
 //! but that it gains its effects when its first run settles. Each op is
 //! addressed to one service, which keeps a pointer to it (`pointers`), and may
 //! name its cause: the op whose call made it, when one service called
-//! another. What became of each op is its outcome here (`Outcome`); why one
-//! did not apply is `[@error]`'s (`crate::services::error`), and its full
-//! result stays with the service (`results`).
+//! another. What became of each op is its outcome (`Outcome`), which its
+//! service's store keeps with its result (`results`), committed with its
+//! writes; why one did not apply is `[@error]`'s (`crate::services::error`).
 
 use std::collections::BTreeSet;
 
@@ -16,6 +16,7 @@ use crate::calls::call::{Call, Routing, address};
 use crate::error::Result;
 use crate::ops::effects::Made;
 use crate::ops::pointers::Pointer;
+use crate::ops::results::Outcomes;
 use crate::{Db, Op};
 
 // The shared order every replica applies a service's ops in. An op with no
@@ -114,17 +115,22 @@ pub fn pointers(log: &dyn Db, service: &str) -> Result<Vec<Pointer>> {
   Ok(rows.iter().map(Pointer::of).collect())
 }
 
-// The ops that settled here that a change of access could change, each with
-// its outcome: those of the identities given, and those denied, in the shared order.
-pub fn settled_of(log: &dyn Db, identities: &BTreeSet<String>) -> Result<Vec<(LogRow, Outcome)>> {
-  let sql = format!("SELECT {COLUMNS}, outcome FROM carbon_oplog JOIN carbon_outcome USING (hash) WHERE outcome = 'denied' OR author IN (SELECT value FROM json_each(?)) {ORDER}");
-  log.all(&sql, &[json!(identities)])?.into_iter().map(|row| Ok((to_row(row.clone())?, serde_json::from_value(row["outcome"].clone())?))).collect()
+// The ops that a change of access could change: those of the identities
+// given, and those given, the ops denied, in the shared order.
+pub fn of_identities(log: &dyn Db, identities: &BTreeSet<String>, denied: &[String]) -> Result<Vec<LogRow>> {
+  let sql = format!("SELECT {COLUMNS} FROM carbon_oplog WHERE author IN (SELECT value FROM json_each(?)) OR hash IN (SELECT value FROM json_each(?)) {ORDER}");
+  log.all(&sql, &[json!(json!(identities).to_string()), json!(json!(denied).to_string())])?.into_iter().map(to_row).collect()
 }
 
-// The ops that applied here placed before a time, in the shared order: those a horizon with that `as_of` could refuse.
-pub fn applied_before(log: &dyn Db, time: u64) -> Result<Vec<LogRow>> {
-  let sql = format!("SELECT {COLUMNS} FROM carbon_oplog JOIN carbon_outcome USING (hash) WHERE outcome = 'applied' AND time < ? {ORDER}");
+// The ops placed before a time, in the shared order: those a horizon with that `as_of` could refuse.
+pub fn placed_before(log: &dyn Db, time: u64) -> Result<Vec<LogRow>> {
+  let sql = format!("SELECT {COLUMNS} FROM carbon_oplog WHERE time < ? {ORDER}");
   log.all(&sql, &[json!(time)])?.into_iter().map(to_row).collect()
+}
+
+// Each of the rows given that has an outcome here, with it.
+pub fn settled(rows: Vec<LogRow>, outcomes: &Outcomes) -> Vec<(LogRow, Outcome)> {
+  rows.into_iter().filter_map(|row| outcomes.get(&row.op.hash).map(|outcome| (row, *outcome))).collect()
 }
 
 // Which of the ops given the log holds.
@@ -173,7 +179,7 @@ impl Outcome {
     self == Outcome::Applied
   }
 
-  // As the log and results name it.
+  // As results name it.
   pub fn name(self) -> &'static str {
     match self {
       Outcome::Applied => "applied",
@@ -183,31 +189,11 @@ impl Outcome {
   }
 }
 
-// Record what became of an op on this device, answering what had before.
-pub fn record_outcome(log: &dyn Db, hash: &str, outcome: Outcome) -> Result<Option<Outcome>> {
-  let before = self::outcome(log, hash)?;
-  log.run("INSERT OR REPLACE INTO carbon_outcome (hash, outcome) VALUES (?, ?)", &[json!(hash), json!(outcome.name())])?;
-  Ok(before)
-}
-
-// What last became of an op on this device, or none yet known. Taking an op
-// up again leaves it until the op's next run settles; a late op's rewind
-// forgets it (`forget_outcomes`).
-pub fn outcome(log: &dyn Db, hash: &str) -> Result<Option<Outcome>> {
-  let row = log.get("SELECT outcome FROM carbon_outcome WHERE hash = ?", &[json!(hash)])?;
-  Ok(row.get("outcome").map(|outcome| serde_json::from_value(outcome.clone())).transpose()?)
-}
-
-// Forget the outcomes of ops a late op's rewind made pending again: they
-// will see what it changed, so what became of them before no longer holds.
-pub fn forget_outcomes(log: &dyn Db, hashes: &[String]) -> Result<()> {
-  hashes.iter().try_for_each(|hash| log.run("DELETE FROM carbon_outcome WHERE hash = ?", &[json!(hash)]).map(|_| ()))
-}
-
-// The ops whose outcome here is applied, for publishing.
-pub fn applied(log: &dyn Db) -> Result<BTreeSet<String>> {
-  let rows = log.all("SELECT hash FROM carbon_outcome WHERE outcome = 'applied'", &[])?;
-  Ok(rows.iter().map(|row| text(row, "hash")).collect())
+// The ops the log addresses to a service that have a cause, each with it:
+// those whose outcome follows their cause's.
+pub fn caused(log: &dyn Db, service: &str) -> Result<Vec<(String, String)>> {
+  let rows = log.all("SELECT hash, cause FROM carbon_oplog WHERE service = ? AND cause IS NOT NULL", &[json!(service)])?;
+  Ok(rows.iter().map(|row| (text(row, "hash"), text(row, "cause"))).collect())
 }
 
 fn text(row: &Value, column: &str) -> String {

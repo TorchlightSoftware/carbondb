@@ -22,13 +22,22 @@ fn books_making(always: &[&str]) -> (tempfile::TempDir, Rc<crate::Carbon>, crate
   let (directory, carbon) = carbon();
   let identity = alice(&carbon);
   let room = room_channel(&carbon, &identity);
-  let services: [(&str, &[&str], &[&str]); 4] = [("jots", &[], &[]), ("roles", &[], &[]), ("ledger", &["roles"], &[]), ("books", &["roles", "ledger", "jots"], always)];
-  for (name, calls, always) in services {
-    register_script_making(&carbon, name, calls, always);
+  for (name, calls, made) in books_services(always) {
+    register_script_making(&carbon, name, calls, made);
     on(&carbon, &room, &identity, "POST [@carbon]/services", json!({"name": name})).unwrap();
   }
   let (roles, books) = (service(&carbon, &room, "roles"), service(&carbon, &room, "books"));
   (directory, carbon, identity, roles, books)
+}
+
+// The room's services: each with the services it calls and the effects it makes again on every run.
+fn books_services<'a>(always: &'a [&'a str]) -> [(&'static str, &'static [&'static str], &'a [&'a str]); 4] {
+  [("jots", &[], &[]), ("roles", &[], &[]), ("ledger", &["roles"], &[]), ("books", &["roles", "ledger", "jots"], always)]
+}
+
+// Register the room's services again, as after a restart.
+fn register_books(carbon: &Rc<crate::Carbon>) {
+  books_services(&[]).into_iter().for_each(|(name, calls, made)| register_script_making(carbon, name, calls, made));
 }
 
 // What `[jots]` holds: one note for each post a run of `[books]` made.
@@ -212,17 +221,18 @@ fn a_call_to_a_service_the_caller_does_not_declare_is_refused_on_every_device() 
 }
 
 // `[roles]` is applying an op placed after `[books]`' entry, which holds its
-// file; the entry reads Sarah's row all the same, and its read is recorded in
-// the channel's log at once, so a crash before `[roles]`' turn ends loses nothing.
+// file; the entry reads Sarah's row all the same, and its read is recorded
+// with its result in `[books]`' own store, in the same commit, so no crash
+// keeps one without the other.
 #[test]
-fn a_read_is_recorded_as_it_ends_while_the_store_read_is_applying_an_op() {
+fn a_read_is_recorded_with_its_readers_result_while_the_store_read_is_applying_an_op() {
   let (_directory, carbon, roles, books) = books_and_roles();
   arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
   arrives(&carbon, &roles, json!([{"hang": true}]), 20);
   arrives(&carbon, &books, entry(), 10);
   assert_eq!(outcomes(&books), vec![Ok(())]);
-  let recorded = books.channel.log().all("SELECT read_store, tbl, key, reader_store FROM carbon_read", &[]).unwrap();
-  assert_eq!(recorded, [json!({"read_store": roles.id, "tbl": "note", "key": r#"["sarah"]"#, "reader_store": books.id})]);
+  let recorded = books.store().all("SELECT read_store, tbl, key, reader FROM carbon_read", &[]).unwrap();
+  assert_eq!(recorded, [json!({"read_store": roles.id, "tbl": "note", "key": r#"["sarah"]"#, "reader": entries(&books)[0].hash})]);
   for busy in hung() {
     busy.settle(Ok(json!([]))).unwrap();
   }
@@ -296,4 +306,29 @@ fn a_reader_waiting_on_a_service_that_stops_stops_with_it_and_resumes_with_it() 
   free(&roles);
   carbon.resume(&roles);
   assert_eq!(outcomes(&books), vec![Ok(())]);
+}
+
+// `[roles]` revokes Sarah's role at a place before `[books]`' entry, which
+// read it; a power loss takes `[books]`' commits since, so the entry stands
+// applied though the row it read changed. As `[books]` opens it reads the
+// row again as of the entry's place, finds it changed, and runs the entry
+// again, which now refuses it.
+#[test]
+fn a_reader_whose_run_again_a_power_loss_lost_runs_again_as_its_store_opens() {
+  let (directory, carbon, _identity, roles, books) = books_making(&[]);
+  let room = books.channel.id.clone();
+  arrives(&carbon, &roles, role("sarah", "bookkeeper"), 1);
+  arrives(&carbon, &books, entry(), 10);
+  let before = crate::testing::FileCopy::of(books.store().path());
+  arrives(&carbon, &roles, role("sarah", "none"), 5);
+  assert_eq!(outcomes(&books), vec![Err(409)]);
+  drop((roles, books));
+  crate::testing::turn_off(carbon);
+  before.restore();
+
+  let restarted = crate::testing::reopen(&directory);
+  register_books(&restarted);
+  let books = service(&restarted, &room, "books");
+  assert_eq!(outcomes(&books), vec![Err(409)], "runs again as of its place, and is refused");
+  assert_eq!(texts(&books.store().reader().unwrap()).unwrap(), json!([]));
 }

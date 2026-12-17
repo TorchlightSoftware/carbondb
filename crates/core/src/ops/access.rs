@@ -27,8 +27,9 @@ use serde_json::Value;
 use crate::Db;
 use crate::error::{DENIED, Result, ServiceError};
 use crate::ops::effects::Made;
-use crate::ops::oplog::LogRow;
+use crate::ops::oplog::{LogRow, Outcome};
 use crate::ops::pointers::Pointer;
+use crate::ops::results;
 
 // The effect that makes a revocation.
 pub const EFFECT: &str = "revoke";
@@ -78,19 +79,24 @@ pub struct Access {
 }
 
 impl Access {
-  // Read it from a channel's log: the `[channel]` ops carrying a revocation
-  // or a welcome of an identity, but those that did not apply here.
-  pub fn read(log: &dyn Db) -> Result<Access> {
-    let sql = "SELECT o.hash, o.time, o.device, o.author, o.seq, c.outcome, json_extract(e.value, '$.name') AS name, json_extract(e.value, '$.output') AS output
-      FROM carbon_oplog o JOIN json_each(o.effects) e LEFT JOIN carbon_outcome c ON c.hash = o.hash
-      WHERE o.service = 'channel' AND json_extract(e.value, '$.name') IN ('revoke', 'welcome') AND json_extract(e.value, '$.output.identity') IS NOT NULL AND (c.outcome IS NULL OR c.outcome = 'applied')";
+  // Read it from a channel's log and its `[channel]`'s store, which keeps
+  // what became of each: the `[channel]` ops carrying a revocation or a
+  // welcome of an identity, but those that did not apply here.
+  pub fn read(log: &dyn Db, channel_store: &dyn Db) -> Result<Access> {
+    let sql = "SELECT o.hash, o.time, o.device, o.author, o.seq, json_extract(e.value, '$.name') AS name, json_extract(e.value, '$.output') AS output
+      FROM carbon_oplog o JOIN json_each(o.effects) e
+      WHERE o.service = 'channel' AND json_extract(e.value, '$.name') IN ('revoke', 'welcome') AND json_extract(e.value, '$.output.identity') IS NOT NULL";
     let rows = log.all(sql, &[])?;
-    rows.iter().try_fold(Access::default(), |mut read, row| {
+    let hashes: Vec<String> = rows.iter().filter_map(|row| row["hash"].as_str().map(str::to_string)).collect();
+    let outcomes = results::outcomes(channel_store, &hashes)?;
+    let outcome = |row: &Value| outcomes.get(row["hash"].as_str().unwrap_or_default()).copied();
+    let counted = rows.iter().filter(|row| outcome(row).is_none_or(Outcome::applied));
+    counted.into_iter().try_fold(Access::default(), |mut read, row| {
       let output: Value = serde_json::from_str(row["output"].as_str().unwrap_or("null"))?;
       let place = Pointer::of(row);
       match row["name"].as_str() {
         Some(EFFECT) => {
-          let (author, applied) = (row["author"].as_str().map(str::to_string), row["outcome"].as_str() == Some("applied"));
+          let (author, applied) = (row["author"].as_str().map(str::to_string), outcome(row) == Some(Outcome::Applied));
           read.revocations.push(Revocation { place, author, applied, seq: row["seq"].as_u64(), recorded: serde_json::from_value(output)? })
         }
         _ => read.welcomes.push(Welcome { place, identity: output["identity"].as_str().unwrap_or_default().to_string() }),

@@ -75,12 +75,14 @@ pub fn ops_between(log: &dyn Db, from: u64, before: u64) -> Result<u64> {
   Ok(log.get("SELECT COUNT(*) AS n FROM carbon_oplog WHERE time >= ? AND time < ?", &[json!(from), json!(before)])?["n"].as_u64().unwrap_or_default())
 }
 
-// Whether every op a channel's log holds timed before a time has settled
-// here and has its seq: this device's own once published, which a horizon
-// would otherwise refuse.
-pub fn settled_before(log: &dyn Db, as_of: u64) -> Result<bool> {
-  let pending = "SELECT 1 AS pending FROM carbon_oplog o LEFT JOIN carbon_outcome c USING (hash) WHERE o.time < ? AND (c.outcome IS NULL OR (o.seq IS NULL AND o.device IS NOT NULL)) LIMIT 1";
-  Ok(log.get(pending, &[json!(as_of)])?.is_null())
+// Whether a channel's log holds an op timed before a time that has not
+// settled as the log alone can tell: this device's own not yet published,
+// which a horizon would otherwise refuse, or one addressed to none of the
+// services given, the channel's, which has no store to settle in yet. What
+// became of the rest each op's store says (`crate::calls::outcomes`).
+pub fn unsettled_in_log_before(log: &dyn Db, as_of: u64, services: &[String]) -> Result<bool> {
+  let unsettled = "SELECT 1 AS unsettled FROM carbon_oplog WHERE time < ? AND ((seq IS NULL AND device IS NOT NULL) OR service NOT IN (SELECT value FROM json_each(?))) LIMIT 1";
+  Ok(!log.get(unsettled, &[json!(as_of), json!(json!(services).to_string())])?.is_null())
 }
 
 // The proposal this device promised in the round after a horizon, if it promised one.

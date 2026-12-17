@@ -15,6 +15,7 @@ use super::on_network;
 use super::spaces::{Arrival, Followed};
 use crate::carbon::Carbon;
 use crate::error::{Result, internal};
+use crate::channels::channel::Channel;
 use crate::ops::oplog::{self, LogRow};
 use crate::ops::{access, published};
 
@@ -29,9 +30,18 @@ impl Carbon {
   }
 
   // The ops to publish that are not being published now.
-  fn publishable(&self, channel: &str, followed: &Followed) -> Result<Vec<LogRow>> {
-    let rows = published::unpublished(self.channel(channel)?.log(), &followed.device)?;
+  fn publishable(self: &Rc<Self>, channel: &str, followed: &Followed) -> Result<Vec<LogRow>> {
+    let rows = self.publishable_in(&self.channel(channel)?, &followed.device)?;
     Ok(rows.into_iter().filter(|row| !followed.publishing.borrow().contains(&row.op.hash)).collect())
+  }
+
+  // A device's ops in a channel not yet published that are publishable, in
+  // the shared order, by what became of each and its causes in their stores.
+  pub(crate) fn publishable_in(self: &Rc<Self>, channel: &Rc<Channel>, device: &str) -> Result<Vec<LogRow>> {
+    let log = channel.log();
+    let rows = published::unpublished(log, device)?;
+    let outcomes = self.outcomes_of(channel, &published::with_causes(log, &rows)?)?;
+    Ok(published::publishable(log, rows, &outcomes))
   }
 
   fn publish_row(self: &Rc<Self>, followed: &Rc<Followed>, channel: &str, row: LogRow) {
@@ -52,10 +62,12 @@ impl Carbon {
   }
 
   // p2panda handed back one of this device's ops as it published it: its seq
-  // is recorded, and it is published. A revocation it carries is now in p2panda.
+  // is recorded, on disk so the op is never published twice, and it is
+  // published. A revocation it carries is now in p2panda.
   pub(crate) fn published(self: &Rc<Self>, followed: &Followed, arrival: &Arrival) {
     let hash = &arrival.row.op.hash;
-    let channel = match self.channel(&arrival.space).and_then(|channel| oplog::record_seq(channel.log(), hash, arrival.seq).map(|()| channel)) {
+    let recorded = |channel: Rc<Channel>| channel.log().on_disk(|log| oplog::record_seq(log, hash, arrival.seq)).map(|()| channel);
+    let channel = match self.channel(&arrival.space).and_then(recorded) {
       Ok(channel) => channel,
       Err(error) => return eprintln!("[carbondb] {} did not record publishing {hash}: {}", arrival.space, error.message),
     };

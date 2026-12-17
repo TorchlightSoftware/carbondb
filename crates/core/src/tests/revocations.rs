@@ -53,7 +53,7 @@ impl Revoked {
   }
 
   fn revokes_the_laptop(&self) -> bool {
-    self.carbon.channel(&self.identity.personal).and_then(|channel| channel.access()).is_ok_and(|access| access.revokes_device(&self.laptop))
+    self.carbon.channel(&self.identity.personal).and_then(|channel| self.carbon.access(&channel)).is_ok_and(|access| access.revokes_device(&self.laptop))
   }
 
   // A sync of alice's personal channel with one of her devices.
@@ -69,7 +69,7 @@ impl Revoked {
     let recorded = json!({"identity": self.identity.id, "kind": "device", "devices": {self.laptop.clone(): null}});
     let made = crate::ops::effects::Made { name: "revoke".into(), input: json!({"identity": self.identity.id, "kind": "device", "device": self.laptop}), output: Ok(recorded) };
     let row = oplog::LogRow { effects: Some(vec![made]), ..oplog::LogRow::new(op) };
-    self.carbon.receive_in(&self.carbon.opened(&self.identity.personal).unwrap(), row).unwrap();
+    crate::testing::received(&self.carbon, &self.identity.personal, row);
   }
 }
 

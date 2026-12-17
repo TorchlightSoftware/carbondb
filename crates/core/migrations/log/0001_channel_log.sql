@@ -5,7 +5,9 @@
 -- made it, its cause, when one service called another. Its seq is its
 -- position in its device's p2panda log for the channel: a received op's, from
 -- its signed header; one of this device's own, once p2panda has published it
--- and handed it back, so an own op with a seq is published.
+-- and handed it back, so an own op with a seq is published. A rowid table,
+-- so an op with a long input stays on its page: a WITHOUT ROWID row over
+-- about a quarter of a page spills into an overflow page of its own.
 CREATE TABLE IF NOT EXISTS carbon_oplog (
   hash TEXT PRIMARY KEY,
   time INTEGER NOT NULL,
@@ -18,28 +20,19 @@ CREATE TABLE IF NOT EXISTS carbon_oplog (
   service TEXT NOT NULL,
   cause TEXT,
   seq INTEGER
-) WITHOUT ROWID;
+);
 CREATE INDEX IF NOT EXISTS carbon_oplog_cause ON carbon_oplog (cause);
 
--- What last became of each op on this device: applied; an error, the service
--- or the core giving why, which `[@error]` keeps; or denied, the channel
--- having taken its device's access away before it, which the core decides
--- again whenever the channel's membership changes. It is what a cause's calls
--- follow, what decides whether an op is published, and whether a removal
--- counts. Taking an op up again leaves it until its next run settles; a late
--- op's rewind forgets it.
-CREATE TABLE IF NOT EXISTS carbon_outcome (
-  hash TEXT PRIMARY KEY,
-  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'error', 'denied'))
-) WITHOUT ROWID;
-
--- The horizon this device last pruned the channel's history behind, and the
--- op that recorded it (`crate::ops::prune`): should it stop holding, what
--- was pruned is gone, and the channel stops here.
+-- The horizon this device last pruned the channel's history behind, the op
+-- that recorded it, and its `as_of` (`crate::ops::prune`): should it stop
+-- holding, what was pruned is gone, and the channel stops here. A store
+-- holding results of ops placed before its `as_of` that the log no longer
+-- holds prunes them too.
 CREATE TABLE IF NOT EXISTS carbon_pruned (
   one INTEGER PRIMARY KEY CHECK (one = 1),
   horizon TEXT NOT NULL,
-  op TEXT NOT NULL
+  op TEXT NOT NULL,
+  as_of INTEGER NOT NULL
 ) WITHOUT ROWID;
 
 -- This device's promise in each voting round on a horizon, by the horizon

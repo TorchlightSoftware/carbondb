@@ -23,8 +23,7 @@ use carbondb_service_bindings::migrations::Migration;
 // The tables of a channel's log, as forward-only migrations.
 pub const MIGRATIONS: &[Migration] = &[
   ("log/0001_channel_log", include_str!("../../migrations/log/0001_channel_log.sql")),
-  ("log/0002_reads", include_str!("../../migrations/log/0002_reads.sql")),
-  ("log/0003_pairings", include_str!("../../migrations/log/0003_pairings.sql")),
+  ("log/0002_pairings", include_str!("../../migrations/log/0002_pairings.sql")),
 ];
 
 // Whether a channel is synced with peers or is this device's own.
@@ -64,12 +63,13 @@ impl Channel {
     &self.log
   }
 
-  // Whose ops it takes, as its revocations and welcomes say (`crate::ops::access`).
-  pub fn access(&self) -> Result<Rc<Access>> {
+  // Whose ops it takes, as its revocations and welcomes say
+  // (`crate::ops::access`), read with `read` when they changed since.
+  pub fn access(&self, read: impl FnOnce() -> Result<Access>) -> Result<Rc<Access>> {
     if let Some(access) = self.access.borrow().as_ref() {
       return Ok(Rc::clone(access));
     }
-    let access = Rc::new(Access::read(&self.log)?);
+    let access = Rc::new(read()?);
     *self.access.borrow_mut() = Some(Rc::clone(&access));
     Ok(access)
   }

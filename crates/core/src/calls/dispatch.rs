@@ -76,7 +76,7 @@ use crate::store::{Store, tables_read};
 use crate::store::changeset::tables;
 use crate::calls::watch::{StoreTable, WatchId, owed_once};
 use crate::ops::pointers::Pointer;
-use crate::ops::reads::{self, Reading};
+use crate::ops::reads::{self, ReadRecord, Reading};
 use crate::store::changeset::Row;
 use crate::ops::{oplog, pointers, results};
 use crate::channels::{cause_failed, pointer_to};
@@ -160,10 +160,13 @@ impl Carbon {
     self.log_made(space, LogRow::caused(op, cause));
   }
 
-  // Log an op made here. When its store cannot point to it, the op was never
-  // taken, so its row leaves the channel's log again, and the store stops.
+  // Log an op made here, on disk before its call is answered: no other
+  // device holds it yet, so nothing could bring it back. When its store
+  // cannot point to it, the op was never taken, so its row leaves the
+  // channel's log again, and the store stops.
   fn log_made(self: &Rc<Self>, space: &Rc<ServiceStore>, row: LogRow) {
-    match point(space, &row) {
+    let logged = space.channel.log().on_disk(|log| oplog::append(log, &row));
+    match logged.and_then(|logged| point_logged(space, &row, logged)) {
       Ok(()) => self.drain(space),
       Err(failure) => {
         let failure = oplog::remove(space.channel.log(), &row.op.hash).map_or_else(|other| other, |_| failure);
@@ -288,15 +291,16 @@ impl Carbon {
     space.ran();
     let live = Rc::new(Cell::new(true));
     let effects = Rc::new(RefCell::new(EffectLog::of(recorded)));
-    let (carbon, here, ended, applied, kept) = (Rc::clone(self), Rc::clone(space), Rc::clone(&live), op.clone(), Rc::clone(&effects));
+    let read_records: Rc<RefCell<Vec<ReadRecord>>> = Rc::default();
+    let (carbon, here, ended, applied, kept, read) = (Rc::clone(self), Rc::clone(space), Rc::clone(&live), op.clone(), Rc::clone(&effects), Rc::clone(&read_records));
     let settle: Settle = Box::new(move |result, calls, by| {
       ended.set(false);
-      carbon.finish(&here, &applied, &later, (result, by), calls, kept.take());
+      carbon.finish(&here, &applied, &later, (result, by), (calls, read.take()), kept.take());
       carbon.drain(&here);
     });
     let reading = Reading { place: place_of(&op), store: space.id.clone() };
     let account = account_for(space, &call);
-    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: Some(reading), callsync_reads: Rc::default() };
+    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: Some(reading), callsync_reads: Rc::default(), read_records };
     Some(ServiceCall::new(space, actor(&op), call, op.input.clone(), Conn::Writer(op), run, settle))
   }
 
@@ -305,8 +309,8 @@ impl Carbon {
   // rewinds the store; any other ends its transaction with its result and
   // answers whoever waits on it, once the watches its commit owes a run have
   // run, those of `[@error]`, and those its `call` effects' commits owe.
-  fn finish(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, later: &[Recorded], (result, by): (Result<Value>, By), calls: Vec<CallRecord>, effects: EffectLog) {
-    let ran = Ran::of(space.store(), result.is_ok());
+  fn finish(self: &Rc<Self>, space: &Rc<ServiceStore>, op: &Op, later: &[Recorded], (result, by): (Result<Value>, By), (calls, read): (Vec<CallRecord>, Vec<ReadRecord>), effects: EffectLog) {
+    let ran = Ran::of(space.store(), result.is_ok(), calls, read);
     let ran = match ran {
       Ok(ran) => ran,
       Err(failure) => return self.stop(space, failure),
@@ -314,7 +318,7 @@ impl Carbon {
     if !rewind::fits_in_place(&ran.sets, later) {
       return self.rewind(space, op, effects.made().map(<[Made]>::to_vec), later);
     }
-    let ended = self.end(space, op, &ran, result.map_err(|error| Failure { outcome: Outcome::Error, by, error, noted: true }), calls, effects.made());
+    let ended = self.end(space, op, &ran, result.map_err(|error| Failure { outcome: Outcome::Error, by, error, noted: true }), effects.made());
     match ended.and_then(|(settled, kept)| self.unmake_refused(&settled, effects.made()).map(|_| (settled, kept))) {
       Ok((settled, kept)) => {
         self.set_run_state(space, RunState::Idle);
@@ -331,19 +335,16 @@ impl Carbon {
   }
 
   // Keep what became of an op where it outlives its store's transaction,
-  // before the store keeps its result: its effects and outcome in the
-  // channel's log, and in `[@error]` why it did not apply, or that it now
-  // did. A crash before its result is kept leaves the op pending, to run
-  // again replaying its effects.
-  fn keep_outcome(self: &Rc<Self>, space: &ServiceStore, hash: &str, made: Option<&[Made]>, failure: Option<&Failure>) -> Result<Kept> {
-    let log = space.channel.log();
-    made.iter().try_for_each(|made| oplog::record_effects(log, hash, made))?;
-    let before = oplog::record_outcome(log, hash, failure.map_or(Outcome::Applied, |failure| failure.outcome))?;
-    let noted = match failure {
-      Some(failure) if !failure.noted => None,
-      _ => self.note_outcome(&space.channel, hash, failure.map(|failure| (failure.by, &failure.error)))?,
-    };
-    Ok(Kept { before, noted })
+  // before the store keeps its result, which settles its outcome: the
+  // effects its first run made on its row in the channel's log, and in
+  // `[@error]` why it did not apply, or that it now did. A crash before its
+  // result is kept leaves the op pending, to run again replaying its effects.
+  fn keep_outside(self: &Rc<Self>, space: &ServiceStore, hash: &str, made: Option<&[Made]>, failure: Option<&Failure>) -> Result<Option<Noted>> {
+    made.iter().try_for_each(|made| record_effects(space.channel.log(), hash, made))?;
+    match failure {
+      Some(failure) if !failure.noted => Ok(None),
+      _ => self.note_outcome(&space.channel, hash, failure.map(|failure| (failure.by, &failure.error))),
+    }
   }
 
   // The first run of an op that did not apply leaves nothing behind: what it created is deleted.
@@ -404,17 +405,20 @@ impl Carbon {
 
   // Take up again, in their own stores, the readers placed after ops here
   // that read rows those ops changed: they read them as they no longer stand.
-  fn reread(self: &Rc<Self>, space: &ServiceStore, changed: &[(Pointer, Vec<Row>)]) -> Result<()> {
-    let log = space.channel.log();
-    let found = changed.iter().map(|(place, rows)| reads::readers_of(log, &space.id, rows, place)).collect::<Result<Vec<Vec<Reading>>>>()?;
-    let readers: Vec<Reading> = found.concat();
-    reads::forget(log, &readers)?;
-    readers.iter().try_for_each(|reader| {
-      let store = self.store(&reader.store)?;
-      store.reconsider(&reader.place.hash);
-      self.drain(&store);
-      Ok(())
-    })
+  // Each store of the channel open here is asked for its readers; one not
+  // open finds its own as it opens, by the hashes of the rows they read
+  // (`crate::calls::recovery`). A reader's records go as it is undone.
+  pub(crate) fn reread(self: &Rc<Self>, space: &ServiceStore, changed: &[(Pointer, Vec<Row>)]) -> Result<()> {
+    let stores = self.open_stores().into_iter().filter(|store| store.channel.id == space.channel.id);
+    for store in stores {
+      let found = changed.iter().map(|(place, rows)| reads::readers_of(store.store(), &space.id, rows, place)).collect::<Result<Vec<Vec<Pointer>>>>()?;
+      let readers = found.concat();
+      readers.iter().for_each(|reader| store.reconsider(&reader.hash));
+      if !readers.is_empty() {
+        self.drain(&store);
+      }
+    }
+    Ok(())
   }
 
   // Roll back a late op's run, then undo the later ops that touched the
@@ -435,13 +439,14 @@ impl Carbon {
       Ok(changed) => changed,
       Err(failure) => return self.stop(space, failure),
     };
-    let log = space.channel.log();
-    let undo = made.iter().try_for_each(|made| oplog::record_effects(log, &op.hash, made)).and_then(|_| oplog::forget_outcomes(log, &hashes)).map(|_| space.channel.access_changed()).and_then(|_| {
+    let undo = made.iter().try_for_each(|made| record_effects(space.channel.log(), &op.hash, made)).and_then(|_| {
       space.store().write(|store| {
         undone.iter().try_for_each(|op| store.undo(&op.changeset))?;
-        results::forget(store, &hashes)
+        results::forget(store, &hashes)?;
+        results::forget_outcomes(store, &hashes)
       })
     });
+    space.channel.access_changed();
     match undo.and_then(|(_, changeset)| tables(&changeset)) {
       Ok(tables) => {
         space.undid(Undoing::Rewind, undone.len());
@@ -456,8 +461,8 @@ impl Carbon {
 
   // Refuse an op before it applies, keeping its result and its outcome.
   fn refuse(self: &Rc<Self>, space: &ServiceStore, op: &Op, failure: Failure) {
-    let unapplied = OpResult { outcome: failure.outcome, output: Value::Null, calls: json!([]) };
-    let kept = self.keep_outcome(space, &op.hash, None, Some(&failure)).and_then(|kept| results::record(space.store(), &op.hash, &unapplied, &[], &[]).map(|_| kept));
+    let unapplied = OpResult::failed(failure.outcome, &failure.error.code, json!([]));
+    let kept = self.keep_outside(space, &op.hash, None, Some(&failure)).and_then(|noted| record_failed(space, &op.hash, &unapplied, &Ran::refused()).map(|before| Kept { before, noted }));
     match kept {
       Ok(kept) => {
         self.noted(kept.noted);
@@ -542,7 +547,7 @@ impl Carbon {
       carbon.answer_read(&here, reply, result.and_then(|value| Ok(Settled { value, tables: tables?, callsync_reads: elsewhere.take(), watches: vec![] })));
     });
     let account = account_for(space, &call);
-    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: None, callsync_reads };
+    let run = Run { carbon: Rc::clone(self), effects, live, account, reading: None, callsync_reads, read_records: Rc::default() };
     self.start(ServiceCall::new(space, actor, call, input, Conn::Reader(reader), run, settle), deadline);
   }
 
@@ -654,10 +659,28 @@ impl Carbon {
   }
 }
 
-// Write a row to its channel's log, and the store's pointer to it. A row
-// already logged is a duplicate.
+// Record the effects an op's first run made on its row, which carries them
+// to every replica. Effects it made are on disk before anything follows from
+// them: made outside the device, they are never made again. A first run that
+// made none left nothing outside to keep, so its empty list commits as the
+// log's other commits do. Lost to a power loss, the row carries no list, and
+// whichever replica runs the op next runs it as its first run, at the same
+// place, which makes none again.
+fn record_effects(log: &Store, hash: &str, made: &[Made]) -> Result<()> {
+  match made.is_empty() {
+    true => log.write(|log| oplog::record_effects(log, hash, made)).map(|_| ()),
+    false => log.on_disk(|log| oplog::record_effects(log, hash, made)),
+  }
+}
+
+// Write a row to its channel's log, and the store's pointer to it.
 fn point(space: &ServiceStore, row: &LogRow) -> Result<()> {
-  match oplog::append(space.channel.log(), row)? {
+  point_logged(space, row, oplog::append(space.channel.log(), row)?)
+}
+
+// Point to a row just written to the log; one already logged is a duplicate.
+fn point_logged(space: &ServiceStore, row: &LogRow, logged: bool) -> Result<()> {
+  match logged {
     true => space.op_writer.write(space.store(), space.is_applying(), pointer_to(row)),
     false => Ok(()),
   }
@@ -698,21 +721,21 @@ impl Carbon {
   // Why the core refuses an op before it runs, if it does: its cause failed
   // here, a horizon refuses it, or its channel's access denies it.
   fn refused_before_run(self: &Rc<Self>, space: &ServiceStore, row: &LogRow) -> Result<Option<Failure>> {
-    if let Some(failed) = cause_failed_for(space, row)? {
+    if let Some(failed) = self.cause_failed_for(space, row)? {
       return Ok(Some(Failure::error(failed)));
     }
     if let Some(behind) = self.horizons(&space.channel)?.refuses(row) {
       let own = row.op.device.is_some() && row.op.device == self.device_in(&space.channel)?;
       return Ok(Some(Failure::behind(behind, own)));
     }
-    Ok(space.channel.access()?.denies(row).map(Failure::denied))
+    Ok(self.access(&space.channel)?.denies(row).map(Failure::denied))
   }
-}
 
-// Why an op fails before it runs because its cause did not apply here, if it did not.
-fn cause_failed_for(space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
-  let Some(cause) = &row.cause else { return Ok(None) };
-  Ok(oplog::outcome(space.channel.log(), cause)?.is_some_and(|outcome| !outcome.applied()).then(|| cause_failed(cause)))
+  // Why an op fails before it runs because its cause did not apply here, if it did not.
+  fn cause_failed_for(self: &Rc<Self>, space: &ServiceStore, row: &LogRow) -> Result<Option<ServiceError>> {
+    let Some(cause) = &row.cause else { return Ok(None) };
+    Ok(self.outcome_of(&space.channel, cause)?.is_some_and(|outcome| !outcome.applied()).then(|| cause_failed(cause)))
+  }
 }
 
 // Why an op did not apply: an error or a denial, who made it, the error,
@@ -748,30 +771,46 @@ struct Kept {
 }
 
 // What an op's run did, read from its open transaction: its read set, and
-// its changeset, empty when it is refused and its writes roll back.
+// its changeset, empty when it is refused and its writes roll back; and,
+// kept either way, the calls it made and the rows it read in other stores
+// through `callsync`.
 struct Ran {
   read_set: Vec<Read>,
   changeset: Vec<u8>,
   sets: Sets,
+  calls: Vec<CallRecord>,
+  read: Vec<ReadRecord>,
 }
 
 impl Ran {
-  fn of(store: &Store, applied: bool) -> Result<Ran> {
+  fn of(store: &Store, applied: bool, calls: Vec<CallRecord>, read: Vec<ReadRecord>) -> Result<Ran> {
     let read_set = store.read_set();
     let changeset = if applied { store.changeset()? } else { vec![] };
     let sets = Sets::of(&read_set, &changeset)?;
-    Ok(Ran { read_set, changeset, sets })
+    Ok(Ran { read_set, changeset, sets, calls, read })
   }
+
+  // An op refused before it runs, which reads, writes and calls nothing.
+  fn refused() -> Ran {
+    Ran { read_set: vec![], changeset: vec![], sets: Sets::default(), calls: vec![], read: vec![] }
+  }
+}
+
+// Settle an op that did not apply with its result, outside any open
+// transaction, as one commit, answering what had become of it before.
+fn record_failed(space: &ServiceStore, hash: &str, result: &OpResult, ran: &Ran) -> Result<Option<Outcome>> {
+  space.store().write(|store| results::record(store, hash, result, &ran.read_set, &[], &ran.read)).map(|(before, _)| before)
 }
 
 impl Carbon {
   // End an op's transaction: commit it with its result when it applied, or
   // roll it back and keep only its result, why going to `[@error]`. Either
-  // result keeps the op's read set and changeset, and on its first run the
-  // effects it made, kept before the result (`keep_outcome`). Fails, leaving
-  // the op pending, when the store met a system failure or the result could
-  // not be written: then the space stops.
-  fn end(self: &Rc<Self>, space: &ServiceStore, op: &Op, ran: &Ran, result: std::result::Result<Value, Failure>, calls: Vec<CallRecord>, made: Option<&[Made]>) -> Result<(Result<Settled>, Kept)> {
+  // result settles its outcome, and keeps the op's read set and changeset and
+  // the rows it read in other stores; on its first run the effects it made
+  // are kept before the result (`keep_outside`). Fails, leaving the op
+  // pending, when the store met a system failure or the result could not be
+  // written: then the space stops.
+  fn end(self: &Rc<Self>, space: &ServiceStore, op: &Op, ran: &Ran, result: std::result::Result<Value, Failure>, made: Option<&[Made]>) -> Result<(Result<Settled>, Kept)> {
     let store = space.store();
     // Rolling back while stopping: the store stops with the first failure,
     // whatever the rollback meets.
@@ -781,8 +820,8 @@ impl Carbon {
     }
     match result {
       Ok(value) => {
-        let applied = OpResult { outcome: Outcome::Applied, output: value.clone(), calls: json!(calls) };
-        let kept = self.keep_outcome(space, &op.hash, made, None).and_then(|kept| results::record(store, &op.hash, &applied, &ran.read_set, &ran.changeset).map(|_| kept));
+        let applied = OpResult::applied(value.clone(), json!(ran.calls));
+        let kept = self.keep_outside(space, &op.hash, made, None).and_then(|noted| results::record(store, &op.hash, &applied, &ran.read_set, &ran.changeset, &ran.read).map(|before| Kept { before, noted }));
         let kept = match kept {
           Ok(kept) => kept,
           Err(failure) => {
@@ -796,9 +835,9 @@ impl Carbon {
       // Rolled back first, so the op's own store is free should `[@error]` be it.
       Err(failure) => {
         store.end_write(false)?;
-        let kept = self.keep_outcome(space, &op.hash, made, Some(&failure))?;
-        results::record(store, &op.hash, &OpResult { outcome: failure.outcome, output: Value::Null, calls: json!(calls) }, &ran.read_set, &[])?;
-        Ok((Err(failure.error), kept))
+        let noted = self.keep_outside(space, &op.hash, made, Some(&failure))?;
+        let before = record_failed(space, &op.hash, &OpResult::failed(failure.outcome, &failure.error.code, json!(ran.calls)), ran)?;
+        Ok((Err(failure.error), Kept { before, noted }))
       }
     }
   }

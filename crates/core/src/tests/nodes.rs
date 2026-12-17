@@ -45,7 +45,7 @@ fn publishes_each_op_this_device_applied_in_a_synced_channel_once() {
   let identity = alice(&carbon);
   let channel = carbon.channel(&identity.channel).unwrap();
   let hashes = |sql: &str| -> Vec<String> { channel.log().reader().unwrap().all(sql, &[]).unwrap().iter().map(|row| row["hash"].as_str().unwrap().to_string()).collect() };
-  let applied = || hashes("SELECT hash FROM carbon_outcome WHERE outcome = 'applied' ORDER BY hash");
+  let applied = || { let outcomes = carbon.outcomes_of(&channel, &crate::ops::oplog::rows(channel.log()).unwrap()).unwrap(); outcomes.into_iter().filter(|(_, outcome)| outcome.applied()).map(|(hash, _)| hash).collect::<Vec<String>>() };
   let published = || hashes("SELECT hash FROM carbon_oplog WHERE seq IS NOT NULL ORDER BY hash");
   crate::testing::until(|| !applied().is_empty() && published() == applied());
   assert_eq!(identity.channel.len(), 64, "the own channel's id is its p2panda space's");

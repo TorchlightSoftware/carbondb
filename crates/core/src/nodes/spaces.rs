@@ -11,8 +11,8 @@
 //! and lets revocations go on (`crate::nodes::revocations`); and this
 //! device's applied ops are published to it from the op log (`publish`).
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -42,6 +42,12 @@ pub(crate) struct Followed {
   // This device's key in the identity, its node's id: the device whose ops it publishes.
   pub device: String,
   acks: UnboundedSender<Hash>,
+  // Messages taken in, logged or kept as evidence, waiting for the log to be
+  // on disk before they are acknowledged (`crate::nodes::receive`): the
+  // newest of each author, by its key, which covers every earlier one of
+  // theirs; and whether a release is due.
+  pub(crate) acknowledging: RefCell<BTreeMap<String, Hash>>,
+  pub(crate) releasing: Cell<bool>,
   // The ops p2panda is publishing now, by op hash.
   pub(crate) publishing: RefCell<HashSet<String>>,
   // Messages held unacknowledged, to be offered again (`crate::nodes::receive`).
@@ -221,7 +227,7 @@ impl Carbon {
   // on the nodes' runtime, which acknowledges each message when the core says.
   fn follow(self: &Rc<Self>, space: &str, identity: &str, device: &str, joined: Space<LogRow>, subscription: p2panda::spaces::SpaceSubscription<LogRow>) {
     let (acks, acking) = unbounded_channel();
-    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default() });
+    let followed = Rc::new(Followed { space: Arc::new(joined), identity: identity.to_string(), device: device.to_string(), acks, acknowledging: RefCell::default(), releasing: Cell::default(), publishing: RefCell::default(), held: RefCell::default(), changing: RefCell::default(), revoking: RefCell::default() });
     self.nodes.spaces.followed.borrow_mut().insert(space.to_string(), followed);
     super::runtime().spawn(forward(space.to_string(), subscription, self.nodes.spaces.arrivals.clone(), acking));
     self.publish(space);
@@ -258,8 +264,9 @@ impl Carbon {
 }
 
 // Forward what arrives on a p2panda space to the core, keeping each message
-// until the core says to acknowledge it. p2panda hands on every operation a
-// sync session received before the session's end.
+// until the core says to acknowledge it, or one after it that covers it.
+// p2panda hands on every operation a sync session received before the
+// session's end.
 async fn forward(space: String, mut subscription: p2panda::spaces::SpaceSubscription<LogRow>, arrivals: UnboundedSender<FromSpace>, mut acking: UnboundedReceiver<Hash>) {
   let mut unacknowledged: HashMap<Hash, ProcessedOperation<LogRow>> = HashMap::new();
   loop {
@@ -287,6 +294,8 @@ async fn forward(space: String, mut subscription: p2panda::spaces::SpaceSubscrip
       acked = acking.recv() => match acked {
         Some(id) => {
           if let Some(operation) = unacknowledged.remove(&id) {
+            let acked = position(&operation);
+            unacknowledged.retain(|_, other| !covers(&acked, &position(other)));
             let _ = operation.ack().await;
           }
         }
@@ -296,8 +305,34 @@ async fn forward(space: String, mut subscription: p2panda::spaces::SpaceSubscrip
   }
 }
 
+// Where a message sits: its author's log, and its seq there.
+fn position(operation: &ProcessedOperation<LogRow>) -> ((String, p2panda::operation::LogId), u64) {
+  let header = &operation.processed().operation.header;
+  ((header.verifying_key.to_hex(), header.extensions.log_id()), u64::from(header.seq_num))
+}
+
+// Whether acknowledging a message covers another: p2panda's acknowledgement
+// moves a cursor over each author's log, past every earlier message of it.
+fn covers<Log: PartialEq>((log, seq): &(Log, u64), (other_log, other_seq): &(Log, u64)) -> bool {
+  log == other_log && other_seq < seq
+}
+
 // A p2panda operation as evidence: its signed header and its body, in hex.
 fn evidence(operation: &ProcessedOperation<LogRow>) -> String {
   let signed = &operation.processed().operation;
   json!({"header": to_hex(&signed.header.encode()), "body": signed.body.as_ref().map(|body| to_hex(&body.to_bytes()))}).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::covers;
+
+  #[test]
+  fn acknowledging_a_message_covers_the_earlier_messages_of_its_authors_log_alone() {
+    let acked = ("alice", 5);
+    let cases = [("an earlier one of the same log", ("alice", 4), true), ("itself", ("alice", 5), false), ("a later one", ("alice", 6), false), ("an earlier one of another log", ("bob", 1), false)];
+    for (named, other, covered) in cases {
+      assert_eq!(covers(&acked, &other), covered, "{named}");
+    }
+  }
 }

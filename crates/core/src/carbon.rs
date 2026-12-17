@@ -85,7 +85,9 @@ impl Carbon {
     let builtins = BUILTINS.iter().map(|(name, bytes)| Package::read(bytes).map(|package| (*name, package))).collect::<Result<Vec<_>>>()?;
     let services = Services::builtin()?;
     let system_channel = Rc::new(Channel::open(config.directory(), "system", None, Kind::Local)?);
-    let system = Rc::new(ServiceStore::system(&system_channel, Store::open(&config.system)?, local::SYSTEM_MIGRATIONS, services.get("carbon")?)?);
+    let system_store = Store::open(&config.system)?;
+    system_store.every_commit_on_disk()?;
+    let system = Rc::new(ServiceStore::system(&system_channel, system_store, local::SYSTEM_MIGRATIONS, services.get("carbon")?)?);
     let carbon = Rc::new(Carbon {
       config,
       clock: Clock::default(),

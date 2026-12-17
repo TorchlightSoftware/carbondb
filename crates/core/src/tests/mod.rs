@@ -39,7 +39,7 @@ fn arrives_recording(carbon: &Rc<crate::Carbon>, space: &crate::ServiceStore, sc
   let call = crate::Call::from_key(&format!("POST [{}]/run", space.runs.name)).unwrap();
   let actor = Actor { identity: Some("alice".into()), device: Some("laptop".into()) };
   let op = crate::ops::op::stamp(&actor, &call, &json!({"do": script}), &carbon.services().version(&space.runs.package), time);
-  carbon.receive_in(&carbon.opened(&space.id).unwrap(), oplog::LogRow { op, effects, cause: None, seq: None }).unwrap();
+  crate::testing::received(carbon, &space.channel.id, oplog::LogRow { op, effects, cause: None, seq: None });
 }
 
 mod access;
@@ -67,3 +67,4 @@ mod causes;
 mod reads;
 mod calls;
 mod scenarios;
+mod lazyfs;

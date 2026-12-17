@@ -4,7 +4,7 @@ Status: draft
 
 ## Idea
 
-Every op is held twice: in the node's p2panda store, which p2panda syncs peers from, and in the channel's op log. p2panda's store cannot be the op log, which keeps the shared order, effects, causes, outcomes, and the results committed with them; the op log can back p2panda's store instead.
+Every op is held twice: in the node's p2panda store, which p2panda syncs peers from, and in the channel's op log. p2panda's store cannot be the op log, which keeps the shared order, effects and causes, and which each store's results point into; the op log can back p2panda's store instead.
 
 The op log steps into p2panda's layer only through dependency injection: it fulfils p2panda's store interface, so p2panda keeps working unchanged, with extended fields for CarbonDB's own needs. Besides dropping the second copy of every op, one store can keep select ops when pruning (a channel's origin, its horizons, its policy), which pruning p2panda's store by prefix cannot.
 
@@ -12,7 +12,7 @@ The copy dropped is large: for a 100-byte chat message, p2panda's row is estimat
 
 ## The encrypted body
 
-The one row holds the op as p2panda signed it: the body encrypted with the space's group secret, since the signature covers that ciphertext and peers syncing from this device must receive the same bytes. Beside it sit the op log's own fields: the shared order, the effects, the cause, the outcome and the seq.
+The one row holds the op as p2panda signed it: the body encrypted with the space's group secret, since the signature covers that ciphertext and peers syncing from this device must receive the same bytes. Beside it sit the op log's own fields: the shared order, the effects, the cause and the seq.
 
 - **A reader decrypts the body** whenever the core needs the op: to apply it, to rewind it, to answer a read. p2panda's data encryption scheme keeps every group secret unless the app drops them for forward secrecy (`p2panda-encryption/src/data_scheme`), so every op still in the log can be decrypted. It needs a p2panda-spaces call that decrypts with the space's group secrets without publishing, the counterpart of the encrypting call horizon votes need ([security review](security-review.md)).
 - **Decrypted bodies are cached for a frame,** so a rewind that runs the same ops again does not decrypt each one again.

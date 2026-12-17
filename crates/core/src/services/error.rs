@@ -223,7 +223,8 @@ impl Carbon {
   // Note a message that failed the receive check in its channel's `[@error]`, and run its watches again.
   pub(crate) fn note_message(self: &Rc<Self>, channel: &Rc<Channel>, message: &Message) -> Result<()> {
     let space = self.local_store(channel, PACKAGE)?;
-    let (_, changeset) = space.store().write(|db| record_message(db, message))?;
+    // On disk before the message is acknowledged: p2panda never offers it again.
+    let (_, changeset) = space.store().on_disk(|store| store.write(|db| record_message(db, message)))?;
     self.committed(&space.id, &tables(&changeset)?);
     Ok(())
   }

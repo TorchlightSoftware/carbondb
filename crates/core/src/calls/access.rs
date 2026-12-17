@@ -6,17 +6,17 @@
 //! then reconsidered in their stores, undone where they applied, so they
 //! settle as the channel's access says on every replica, whichever arrived
 //! first. An error stands, though a revocation now covers it: it applies on
-//! no replica either way. Each op's outcome in the channel's log says which
-//! to reconsider, so no service's store is read. This device then
+//! no replica either way. Each op's outcome, which its store keeps, says
+//! which to reconsider (`crate::calls::outcomes`). This device then
 //! follows the access in p2panda and on its own copy (`crate::nodes::removals`).
 
 use std::rc::Rc;
 
 use crate::carbon::Carbon;
-use crate::channels::channel::Channel;
+use crate::channels::channel::{Channel, Kind};
 use crate::channels::service::ServiceStore;
 use crate::error::Result;
-use crate::ops::access;
+use crate::ops::access::{self, Access};
 use crate::ops::oplog::{self, LogRow, Outcome};
 
 impl Carbon {
@@ -41,10 +41,23 @@ impl Carbon {
     self.follow_access(channel);
   }
 
-  // Reconsider the ops whose denial no longer matches the channel's access.
-  fn reconsider_denials(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
-    let access = channel.access()?;
-    let settled = oplog::settled_of(channel.log(), &access.identities())?;
+  // Whose ops a channel takes, read from its log and its `[channel]`'s
+  // store when it changed since. A local channel takes every op of this device.
+  pub(crate) fn access(self: &Rc<Self>, channel: &Channel) -> Result<Rc<Access>> {
+    if channel.kind == Kind::Local {
+      return Ok(Rc::default());
+    }
+    channel.access(|| Access::read(channel.log(), self.store(&channel.id)?.store()))
+  }
+
+  // Reconsider the ops whose denial no longer matches the channel's access:
+  // of those settled here, the ops of the identities its revocations name,
+  // and those denied.
+  pub(crate) fn reconsider_denials(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
+    let access = self.access(channel)?;
+    let rows = oplog::of_identities(channel.log(), &access.identities(), &self.denied_in(channel)?)?;
+    let outcomes = self.outcomes_of(channel, &rows)?;
+    let settled = oplog::settled(rows, &outcomes);
     let otherwise: Vec<LogRow> = settled.into_iter().filter(|(row, outcome)| denied_otherwise(*outcome, access.denies(row).is_some())).map(|(row, _)| row).collect();
     self.take_up_again(channel, &otherwise)
   }
