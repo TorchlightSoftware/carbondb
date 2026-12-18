@@ -103,7 +103,7 @@ Without a bound, a channel's log, changesets and indexes grow forever and every 
 - **A position per device, not an arrival time.** One op reaches two replicas at different times, and clocks differ, so a bound by arrival would accept an op on one replica and refuse it on another. A horizon names, per device, the seq of the last op it covers, its cutline.
 - **The writers vote.** A device that only reads has no vote, and an offline one writes nothing, so it can neither stall a vote nor be padded in.
 - **At most one horizon after each,** since the losing side of two would already have pruned what it needs: agreement is single-decree Paxos, its rules adopted rather than invented.
-- **Prior art.** Causal stability prunes once every member has seen an op, which one offline member halts; Cassandra's `gc_grace_seconds` rebuilds a node away longer than a grace period. A horizon is a grace period every replica agrees on through the log, making the order final as Bayou (Terry et al., 1995) did without its primary server.
+- **Prior art.** Causal stability prunes once every member has seen an op, which one offline member halts; Cassandra's `gc_grace_seconds` rebuilds a node away longer than a grace period. A horizon is a grace period every replica agrees on through the log. The research it builds on is in [prior-work.md](prior-work.md).
 
 ### The mechanism
 

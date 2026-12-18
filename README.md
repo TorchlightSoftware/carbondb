@@ -83,6 +83,7 @@ This is the early phase of CarbonDB: we're still working out the API footprint, 
 - [ ] Keys kept in each platform's secure storage ([secure key storage](stories/secure-key-storage.md)).
 - [ ] An independent security review ([security review](stories/security-review.md)).
 - [ ] Each op held once on a device, shared by the op log and p2panda ([consolidate op storage](stories/consolidate-op-storage.md)).
+- [ ] A device applies ops whose reads and writes do not overlap in parallel, on every core ([parallel apply](stories/parallel-apply.md)).
 - [ ] Larger groups and harsh networks measured ([network testing](stories/network-testing.md)), on phones and across platforms ([mobile testing](stories/mobile-testing.md)), and over weeks of running ([soak testing](stories/soak-testing.md)).
 - [ ] Apps in the browser, on mobile and on every desktop platform ([app bindings](stories/app-bindings.md)).
 
@@ -94,8 +95,9 @@ The API is currently in flux, and we don't have any support for data migrations 
 - [packages/carbondb/README.md](packages/carbondb/README.md): the JavaScript API apps use.
 - [docs/services.md](docs/services.md): every builtin call, and the settings of a channel.
 - [docs/wasm-services.md](docs/wasm-services.md) and [docs/lifecycle.md](docs/lifecycle.md): building a service, and how it is registered, started and bounded.
-- [docs/comparisons.md](docs/comparisons.md): CarbonDB beside Firebase, PowerSync, Automerge, Holochain and p2panda.
+- [docs/comparisons.md](docs/comparisons.md): CarbonDB beside Firebase, PowerSync, Automerge, TinyBase, Holochain, Freenet and p2panda.
 - [docs/internals.md](docs/internals.md) and [docs/sync.md](docs/sync.md): how replicas order, rewind and prune ops, and how ops travel over p2panda.
+- [docs/prior-work.md](docs/prior-work.md): the papers and tools CarbonDB builds on, from Calvin to DCGKA.
 - [docs/TERMS.md](docs/TERMS.md): the glossary.
 
 ## Development
@@ -137,4 +139,4 @@ Terminology follows the [Vision for Decentralized Web](https://github.com/bitmag
 
 **Can I limit what a member reads?** Read access is membership: every member's device holds the whole channel. If you don't trust someone with the data, don't make them a member; give them HTTP access to just what their roles allow ([remote access](stories/remote-access.md)).
 
-**How does it compare with other systems?** See [CarbonDB compared](docs/comparisons.md): Firebase, PowerSync, Automerge, Holochain and p2panda.
+**How does it compare with other systems?** See [CarbonDB compared](docs/comparisons.md): Firebase, PowerSync, Automerge, TinyBase, Holochain, Freenet and p2panda. The research it builds on is in [prior work](docs/prior-work.md).
