@@ -22,7 +22,9 @@ A reactive object store for local-first apps: JavaScript objects held in memory,
 
 Like CarbonDB, it lets a group share data without a server, each device validating the data it holds. Unlike CarbonDB, Holochain's ops are commutative. This has advantages for throughput, but means it can't support SQL like semantics:
 
-> Rules over current shared state cannot be kept without an order or coordination (invariant confluence: Bailis et al., *Coordination Avoidance in Database Systems*, 2014). Holochain elects not to support such rules; CarbonDB supports them through SQL, and pays with rewinds and a window.
+> Rules over current shared state cannot be kept without an order or coordination (invariant confluence: Bailis et al., *Coordination Avoidance in Database Systems*, 2014).
+
+Holochain elects not to support such rules; CarbonDB supports them through SQL, and pays with rewinds and a window.
 
 Other consequences of the Holochain design:
 
