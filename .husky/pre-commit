@@ -1,0 +1,29 @@
+# Measure CarbonDB's performance into docs/performance.md as part of the
+# commit: the light loads whenever the commit changes crates/core, and the
+# heavy ones too when it stamps a release, changing the workspace version in
+# Cargo.toml. Each run rewrites only its own tables, and the page is added to
+# the commit, so the numbers in each commit are that commit's.
+
+core=$(git diff --cached --name-only -- crates/core)
+release=$(git diff --cached -U0 -- Cargo.toml | grep -E '^\+version *=' || true)
+[ -z "$core" ] && [ -z "$release" ] && exit 0
+
+# The tests measure the working tree, so it must be what the commit holds.
+unstaged=$( (git diff --name-only -- crates/core docs/performance.md; git ls-files --others --exclude-standard -- crates/core) | sort -u)
+if [ -n "$unstaged" ]; then
+  echo "pre-commit: stage or stash these first; the performance tests measure the working tree:" >&2
+  echo "$unstaged" >&2
+  exit 1
+fi
+
+measure() {
+  cargo test -p carbondb --release --lib "$1" -- --ignored --exact
+}
+
+echo "pre-commit: measuring the light loads into docs/performance.md" >&2
+measure tests::scenarios::measure_the_light_loads
+if [ -n "$release" ]; then
+  echo "pre-commit: a release is stamped; measuring the heavy loads too, which takes a while" >&2
+  measure tests::scenarios::measure_the_heavy_loads
+fi
+git add docs/performance.md

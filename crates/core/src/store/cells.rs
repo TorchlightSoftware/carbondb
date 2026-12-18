@@ -153,7 +153,7 @@ mod tests {
   // A store with a table of members, each with a role and a note.
   fn store() -> (tempfile::TempDir, Store) {
     let directory = crate::testing::directory();
-    let store = Store::open(&directory.path().join("space.db")).unwrap();
+    let store = Store::open(&directory.path().join("space.db"), crate::store::Synchronous::Normal).unwrap();
     store.run_batch("CREATE TABLE member (id TEXT PRIMARY KEY, role TEXT, note TEXT) WITHOUT ROWID").unwrap();
     (directory, store)
   }

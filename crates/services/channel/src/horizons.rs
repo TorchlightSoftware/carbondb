@@ -267,7 +267,7 @@ pub fn check_horizon(horizon: &Horizon, chain: &[Decided], policy: &Policy, excl
     return Err(conflict(format!("A horizon follows the channel's last one, {}, not {}", last.hash, proposal.last_horizon)));
   }
   if proposal.as_of <= last.as_of || last.cutline.iter().any(|(device, seq)| proposal.cutline.get(device).is_none_or(|cut| cut < seq)) {
-    return Err(bad_request("A horizon moves forward from the last: a later as_of, and no device's cutline below its last one"));
+    return Err(bad_request("A horizon moves forward from the last: a later as_of, and no device's cutline op earlier in its log than its last one"));
   }
   let electorate = electorate(chain, policy, excluded, double_signed);
   let hash = proposal.hash();
@@ -397,7 +397,7 @@ mod tests {
       ("a forged endorsement", forged, Err(403)),
       ("after another horizon", endorsed(proposal("o", 200, &[("b1", 6)]), &["a1", "b1", "c1"]), Err(409)),
       ("not after the last's as_of", endorsed(proposal("h1", 100, &[("b1", 6)]), &["a1", "b1", "c1"]), Err(400)),
-      ("a cutline below the last", endorsed(proposal("h1", 200, &[("b1", 3)]), &["a1", "b1", "c1"]), Err(400)),
+      ("a cutline op earlier than the last's", endorsed(proposal("h1", 200, &[("b1", 3)]), &["a1", "b1", "c1"]), Err(400)),
     ];
     for (why, horizon, expected) in cases {
       let checked = check_horizon(&horizon, &chain, &policy(1, 3), &BTreeSet::new(), &BTreeSet::new(), &spelled);

@@ -1,17 +1,109 @@
 {
   "corpus": [
-    {"name": "chat-small-1", "seed": 1, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "frame": 6, "late": 15}}},
-    {"name": "chat-small-2", "seed": 2, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "frame": 6, "late": 15}}},
-    {"name": "chat-small-3", "seed": 3, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "frame": 6, "late": 15}}}
+    {"name": "chat-small-1", "seed": 1, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "late": {"partitions": {"frame": 6, "late": 15}}}}},
+    {"name": "chat-small-2", "seed": 2, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "late": {"partitions": {"frame": 6, "late": 15}}}}},
+    {"name": "chat-small-3", "seed": 3, "workload": {"chat": {"members": 3, "devices": 2, "ops": 40, "text": 20, "edits": 15, "deletes": 5, "replicas": 2, "late": {"partitions": {"frame": 6, "late": 15}}}}}
   ],
   "loads": [
-    {"name": "chat-text-10", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 10, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-text-100", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-text-1000", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-partitioned", "seed": 11, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 50, "late": 40}}},
-    {"name": "chat-text-100-sync-normal", "seed": 10, "pragmas": {"synchronous": "normal"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-text-1000-sync-normal", "seed": 10, "pragmas": {"synchronous": "normal"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-text-100-page-8k", "seed": 10, "pragmas": {"page_size": "8192"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}},
-    {"name": "chat-text-1000-page-8k", "seed": 10, "pragmas": {"page_size": "8192"}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 500, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "frame": 20, "late": 10}}}
+    {"name": "chat-text-10", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 10, "edits": 10, "deletes": 3, "replicas": 1, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "chat-text-100", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 100, "edits": 10, "deletes": 3, "replicas": 1, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "chat-text-1000", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 1000, "edits": 10, "deletes": 3, "replicas": 1, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "chat-text-1000-sync-full", "seed": 10, "settings": {"sqlite": {"synchronous": "full"}}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 1000, "edits": 10, "deletes": 3, "replicas": 1, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "chat-text-1000-page-8k", "seed": 10, "settings": {"page_size": 8192}, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 1000, "edits": 10, "deletes": 3, "replicas": 1, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "hot-row-reversed-50", "seed": 20, "workload": {"hot_row": {"edits": 50, "text": 100, "arrival": "reversed"}}},
+    {"name": "hot-row-depth-1", "seed": 21, "workload": {"hot_row": {"edits": 2, "text": 100, "arrival": {"blocks": {"size": 2}}}}},
+    {"name": "hot-row-depth-10", "seed": 21, "workload": {"hot_row": {"edits": 11, "text": 100, "arrival": {"blocks": {"size": 11}}}}},
+    {"name": "hot-row-depth-100", "seed": 21, "workload": {"hot_row": {"edits": 101, "text": 100, "arrival": {"blocks": {"size": 101}}}}},
+    {"name": "hot-row-10-rewinds", "seed": 22, "workload": {"hot_row": {"edits": 110, "text": 100, "arrival": {"blocks": {"size": 11}}}}},
+    {"name": "hot-row-100-rewinds", "seed": 22, "workload": {"hot_row": {"edits": 1100, "text": 100, "arrival": {"blocks": {"size": 11}}}}},
+    {"name": "chat-late-80-one-a-frame", "seed": 11, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 100, "edits": 10, "deletes": 3, "replicas": 1, "late": {"partitions": {"frame": 1, "late": 80}}}}},
+    {"name": "chat-offline-20-to-80", "seed": 12, "workload": {"chat": {"members": 10, "devices": 2, "ops": 300, "text": 100, "edits": 10, "deletes": 3, "replicas": 1, "late": {"offline": {"from": 20, "to": 80}}}}},
+    {"name": "steady-12-a-day-48h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 12, "days": 3, "window_hours": 48, "measured_on": [3]}}},
+    {"name": "steady-48-a-day-48h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 48, "days": 8, "window_hours": 48, "measured_on": [1, 2, 3, 4, 8]}}},
+    {"name": "steady-192-a-day-48h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 192, "days": 3, "window_hours": 48, "measured_on": [3]}}},
+    {"name": "steady-48-a-day-12h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 48, "days": 8, "window_hours": 12, "measured_on": [8]}}},
+    {"name": "steady-48-a-day-7d", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 48, "days": 8, "window_hours": 168, "measured_on": [8]}}},
+
+    {"name": "release-chat-text-10", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 3000, "text": 10, "edits": 10, "deletes": 3, "replicas": 2, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "release-chat-text-100", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 3000, "text": 100, "edits": 10, "deletes": 3, "replicas": 2, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "release-chat-text-1000", "seed": 10, "workload": {"chat": {"members": 10, "devices": 2, "ops": 3000, "text": 1000, "edits": 10, "deletes": 3, "replicas": 2, "late": {"partitions": {"frame": 20, "late": 10}}}}},
+    {"name": "release-hot-row-reversed-200", "seed": 20, "workload": {"hot_row": {"edits": 200, "text": 100, "arrival": "reversed"}}},
+    {"name": "release-hot-row-depth-1000", "seed": 21, "workload": {"hot_row": {"edits": 1001, "text": 100, "arrival": {"blocks": {"size": 1001}}}}},
+    {"name": "release-hot-row-1000-rewinds", "seed": 22, "workload": {"hot_row": {"edits": 11000, "text": 100, "arrival": {"blocks": {"size": 11}}}}},
+    {"name": "release-steady-200-a-day-48h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 200, "days": 3, "window_hours": 48, "measured_on": [3]}}},
+    {"name": "release-steady-2000-a-day-48h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 2000, "days": 30, "window_hours": 48, "measured_on": [1, 2, 3, 7, 8, 30]}}},
+    {"name": "release-steady-20000-a-day-48h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 20000, "days": 3, "window_hours": 48, "measured_on": [3]}}},
+    {"name": "release-steady-2000-a-day-12h", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 2000, "days": 8, "window_hours": 12, "measured_on": [8]}}},
+    {"name": "release-steady-2000-a-day-7d", "seed": 30, "workload": {"steady": {"members": 10, "devices": 2, "text": 100, "edits": 10, "deletes": 3, "per_day": 2000, "days": 8, "window_hours": 168, "measured_on": [8]}}}
+  ],
+  "reports": [
+    {"region": "light-run", "tier": "light", "table": "run"},
+    {"region": "fit", "tier": "light", "table": "fit", "rows": [{"load": "chat-text-10"}, {"load": "chat-text-100"}, {"load": "chat-text-1000"}]},
+    {"region": "sizes", "tier": "light", "table": "cost", "rows": [{"load": "chat-text-10"}, {"load": "chat-text-100"}, {"load": "chat-text-1000"}]},
+    {"region": "settings", "tier": "light", "table": "cost", "rows": [{"load": "chat-text-1000"}, {"load": "chat-text-1000-sync-full"}, {"load": "chat-text-1000-page-8k"}]},
+    {"region": "catching-up", "tier": "light", "table": "catching_up", "rows": [
+      {"label": "Optimistic: every op in order", "load": "chat-text-100", "replica": 0},
+      {"label": "Typical: partitions hold 10% back", "load": "chat-text-100", "replica": 1},
+      {"label": "Worst case: one row, edits newest first", "load": "hot-row-reversed-50", "replica": 1}
+    ]},
+    {"region": "rewind-depth", "tier": "light", "table": "catching_up", "rows": [
+      {"label": "1 op undone", "load": "hot-row-depth-1", "replica": 1},
+      {"label": "10 ops undone", "load": "hot-row-depth-10", "replica": 1},
+      {"label": "100 ops undone", "load": "hot-row-depth-100", "replica": 1}
+    ]},
+    {"region": "rewind-count", "tier": "light", "table": "catching_up", "rows": [
+      {"label": "1 rewind", "load": "hot-row-depth-10", "replica": 1},
+      {"label": "10 rewinds", "load": "hot-row-10-rewinds", "replica": 1},
+      {"label": "100 rewinds", "load": "hot-row-100-rewinds", "replica": 1}
+    ]},
+    {"region": "stress", "tier": "light", "table": "catching_up", "rows": [
+      {"label": "80% late, one op a frame", "load": "chat-late-80-one-a-frame", "replica": 1},
+      {"label": "A device offline for 60% of the chat", "load": "chat-offline-20-to-80", "replica": 1}
+    ]},
+    {"region": "tables", "tier": "light", "table": "bytes", "rows": [{"load": "chat-text-10"}, {"load": "chat-text-100"}, {"load": "chat-text-1000"}]},
+    {"region": "storage-elapsed", "tier": "light", "table": "storage", "rows": [
+      {"label": "Moderate", "load": "steady-48-a-day-48h", "day": 1},
+      {"label": "Moderate", "load": "steady-48-a-day-48h", "day": 2},
+      {"label": "Moderate", "load": "steady-48-a-day-48h", "day": 4},
+      {"label": "Moderate", "load": "steady-48-a-day-48h", "day": 8}
+    ]},
+    {"region": "storage-rate", "tier": "light", "table": "storage", "rows": [
+      {"label": "Quiet", "load": "steady-12-a-day-48h", "day": 3},
+      {"label": "Moderate", "load": "steady-48-a-day-48h", "day": 3},
+      {"label": "Busy", "load": "steady-192-a-day-48h", "day": 3}
+    ]},
+    {"region": "storage-window", "tier": "light", "table": "storage", "rows": [
+      {"label": "Moderate", "load": "steady-48-a-day-12h", "day": 8},
+      {"label": "Moderate", "load": "steady-48-a-day-48h", "day": 8},
+      {"label": "Moderate", "load": "steady-48-a-day-7d", "day": 8}
+    ]},
+
+    {"region": "heavy-run", "tier": "heavy", "table": "run"},
+    {"region": "release-sizes", "tier": "heavy", "table": "cost", "rows": [{"load": "release-chat-text-10"}, {"load": "release-chat-text-100"}, {"load": "release-chat-text-1000"}]},
+    {"region": "release-catching-up", "tier": "heavy", "table": "catching_up", "rows": [
+      {"label": "Optimistic: every op in order", "load": "release-chat-text-100", "replica": 0},
+      {"label": "Typical: partitions hold 10% back", "load": "release-chat-text-100", "replica": 1},
+      {"label": "Worst case: one row, edits newest first", "load": "release-hot-row-reversed-200", "replica": 1}
+    ]},
+    {"region": "release-rewinds", "tier": "heavy", "table": "catching_up", "rows": [
+      {"label": "1 rewind undoing 1000 ops", "load": "release-hot-row-depth-1000", "replica": 1},
+      {"label": "1000 rewinds undoing 10 ops each", "load": "release-hot-row-1000-rewinds", "replica": 1}
+    ]},
+    {"region": "release-storage-elapsed", "tier": "heavy", "table": "storage", "rows": [
+      {"label": "Team chat", "load": "release-steady-2000-a-day-48h", "day": 1},
+      {"label": "Team chat", "load": "release-steady-2000-a-day-48h", "day": 2},
+      {"label": "Team chat", "load": "release-steady-2000-a-day-48h", "day": 7},
+      {"label": "Team chat", "load": "release-steady-2000-a-day-48h", "day": 30}
+    ]},
+    {"region": "release-storage-rate", "tier": "heavy", "table": "storage", "rows": [
+      {"label": "Quiet group", "load": "release-steady-200-a-day-48h", "day": 3},
+      {"label": "Team chat", "load": "release-steady-2000-a-day-48h", "day": 3},
+      {"label": "Busy channel", "load": "release-steady-20000-a-day-48h", "day": 3}
+    ]},
+    {"region": "release-storage-window", "tier": "heavy", "table": "storage", "rows": [
+      {"label": "Team chat", "load": "release-steady-2000-a-day-12h", "day": 8},
+      {"label": "Team chat", "load": "release-steady-2000-a-day-48h", "day": 8},
+      {"label": "Team chat", "load": "release-steady-2000-a-day-7d", "day": 8}
+    ]}
   ]
 }

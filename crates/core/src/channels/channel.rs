@@ -17,7 +17,7 @@ use crate::error::Result;
 use crate::nodes::frames::Frame;
 use crate::ops::access::Access;
 use crate::ops::horizons::Horizons;
-use crate::store::Store;
+use crate::store::{Store, Synchronous};
 use carbondb_service_bindings::migrations::Migration;
 
 // The tables of a channel's log, as forward-only migrations.
@@ -38,8 +38,9 @@ pub struct Channel {
   // The identity whose channel this is on this device; none for the system.
   pub identity: Option<String>,
   pub kind: Kind,
-  // Where its files sit.
+  // Where its files sit, and how they commit, as this device's config says.
   directory: PathBuf,
+  synchronous: Synchronous,
   log: Store,
   // Its access as its log last held it, read again once it changes.
   access: RefCell<Option<Rc<Access>>>,
@@ -50,12 +51,23 @@ pub struct Channel {
 }
 
 impl Channel {
-  // A channel's log in a directory, created on first open.
-  pub fn open(directory: &Path, id: &str, identity: Option<&str>, kind: Kind) -> Result<Channel> {
+  // A channel's log in a directory, created on first open, its files
+  // committing as `synchronous` says.
+  pub fn open(directory: &Path, id: &str, identity: Option<&str>, kind: Kind, synchronous: Synchronous) -> Result<Channel> {
     std::fs::create_dir_all(directory).map_err(|error| crate::error::bad_request(format!("Cannot create {}: {error}", directory.display())))?;
-    let log = Store::open(&log_path(directory, id))?;
+    let log = Store::open(&log_path(directory, id), synchronous)?;
     log.migrate(MIGRATIONS)?;
-    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), log, access: RefCell::default(), horizons: RefCell::default(), frame: RefCell::default() })
+    Ok(Channel { id: id.to_string(), identity: identity.map(str::to_string), kind, directory: directory.to_path_buf(), synchronous, log, access: RefCell::default(), horizons: RefCell::default(), frame: RefCell::default() })
+  }
+
+  // The file of one of its services' stores, opened, created on first open.
+  pub fn open_store_file(&self, store: &str) -> Result<Store> {
+    Store::open(&self.store_path(store), self.synchronous)
+  }
+
+  // How its files commit.
+  pub fn synchronous(&self) -> Synchronous {
+    self.synchronous
   }
 
   // Its shared log.

@@ -111,7 +111,7 @@ pub(crate) mod tests {
   // A service's store holding the core's tables and a `member` table.
   pub(crate) fn store(member: &str) -> (tempfile::TempDir, Store) {
     let directory = crate::testing::directory();
-    let store = Store::open(&directory.path().join("identity.db")).unwrap();
+    let store = Store::open(&directory.path().join("identity.db"), crate::store::Synchronous::Normal).unwrap();
     store.migrate(crate::channels::service::MIGRATIONS).unwrap();
     store.run_batch(member).unwrap();
     (directory, store)

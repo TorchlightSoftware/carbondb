@@ -25,6 +25,7 @@ use crate::error::{Result, ServiceError, bad_request, conflict, not_found};
 use crate::ops::clock;
 use crate::ops::effects::Made;
 use crate::ops::oplog::{self, LogRow};
+use crate::ops::prune;
 use crate::ops::pointers::Pointer;
 use crate::store::Reader;
 use crate::Db;
@@ -58,7 +59,7 @@ impl Carbon {
       return Ok(Rc::clone(channel));
     }
     let identity = self.holder(id).ok_or_else(|| not_found(format!("No channel {id} on this device")))?;
-    let channel = Rc::new(Channel::open(&self.directory_of(Some(&identity)), id, Some(&identity), Kind::Replicated)?);
+    let channel = Rc::new(Channel::open(&self.directory_of(Some(&identity)), id, Some(&identity), Kind::Replicated, self.config.sqlite.synchronous)?);
     self.open.channels.borrow_mut().insert(id.to_string(), Rc::clone(&channel));
     Ok(channel)
   }
@@ -81,7 +82,7 @@ impl Carbon {
     if channel::log_path(&directory, id).exists() {
       return Err(conflict(format!("A channel {id} is already on this device")));
     }
-    let created = Rc::new(Channel::open(&directory, id, Some(identity), Kind::Replicated)?);
+    let created = Rc::new(Channel::open(&directory, id, Some(identity), Kind::Replicated, self.config.sqlite.synchronous)?);
     self.keep_channel(&created);
     self.channel_store(&created)?;
     Ok(created)
@@ -267,7 +268,9 @@ impl Carbon {
   // is admitted, the time moves this device's clock past it, and it is
   // logged like any other op and applied in the shared order. One for a
   // service this channel does not name here yet waits in the log until it
-  // does, and its store, once opened, points to it.
+  // does, and its store, once opened, points to it. One this device pruned
+  // behind a horizon is part of its state already, and is dropped
+  // (`prune::pruned_past`).
   pub fn receive(self: &Rc<Self>, id: &str, row: LogRow, received: Box<dyn FnOnce(Result<()>)>) {
     if let Err(refused) = clock::admit(row.op.time, clock::wall()) {
       return received(Err(refused));
@@ -276,6 +279,9 @@ impl Carbon {
   }
 
   fn log_received(self: &Rc<Self>, channel: &Rc<Channel>, row: LogRow) -> Result<()> {
+    if prune::pruned_past(channel.log(), &self.horizons(channel)?.decided, &row)? {
+      return Ok(());
+    }
     match row.service().and_then(|name| self.named_store(channel, &name)) {
       Ok(store) => self.receive_in(&store, row),
       Err(_) => {

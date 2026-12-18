@@ -9,6 +9,9 @@
 //! relays = ["https://relay.example.org"]  # iroh relays every identity's node on this device uses; none by default
 //! bootstrap = [{node = "<node id, hex>", relay = "https://relay.example.org"}]  # bootstraps offered; none by default
 //! mdns = "active"             # find peers on the LAN: "active" (the default), "passive" or "off"
+//!
+//! [sqlite]
+//! synchronous = "normal"      # how logs and stores commit: "normal" (the default) or "full"
 //! ```
 //!
 //! A relay named here serves every identity on this device, so whoever runs it
@@ -20,9 +23,10 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use p2panda::{NodeId, RelayUrl};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, bad_request};
+use crate::store::Synchronous;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -42,6 +46,17 @@ pub struct Config {
   pub compiled: PathBuf,
   pub sync: SyncMode,
   pub network: Network,
+  pub sqlite: Sqlite,
+}
+
+// How this device's SQLite files are set up: how every channel's log and
+// store commits (`crate::store::Synchronous`). The system database always
+// commits at `full`, whatever this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sqlite {
+  #[serde(default)]
+  pub synchronous: Synchronous,
 }
 
 // How this device's p2panda nodes reach peers: the relays every identity's
@@ -78,6 +93,8 @@ struct File {
   compiled: Option<String>,
   #[serde(default)]
   sync: SyncSection,
+  #[serde(default)]
+  sqlite: Sqlite,
 }
 
 #[derive(Deserialize, Default)]
@@ -112,7 +129,7 @@ impl Config {
     let system = base.join(file.system);
     let compiled = file.compiled.map_or_else(|| system.parent().unwrap_or(base).join("compiled"), |compiled| base.join(compiled));
     let network = network(&file.sync)?;
-    Ok(Config { system, compiled, sync: file.sync.mode, network })
+    Ok(Config { system, compiled, sync: file.sync.mode, network, sqlite: file.sqlite })
   }
 
   // The directory the system database and space files live in.
@@ -148,7 +165,7 @@ mod tests {
     ];
     for (text, sync) in cases {
       let config = Config::parse(text, Path::new("/app")).unwrap();
-      assert_eq!(config, Config { system: PathBuf::from("/app/data/system.db"), compiled: PathBuf::from("/app/data/compiled"), sync, network: Network::default() });
+      assert_eq!(config, Config { system: PathBuf::from("/app/data/system.db"), compiled: PathBuf::from("/app/data/compiled"), sync, network: Network::default(), sqlite: Sqlite::default() });
       assert_eq!(config.directory(), Path::new("/app/data"));
     }
     let kept = Config::parse("system = \"data/system.db\"\ncompiled = \"/var/cache/carbondb\"", Path::new("/app")).unwrap();
@@ -165,6 +182,14 @@ mod tests {
   }
 
   #[test]
+  fn reads_how_logs_and_stores_commit_normal_unless_it_says_full() {
+    let cases = [("system = \"s.db\"", Synchronous::Normal), ("system = \"s.db\"\n[sqlite]\nsynchronous = \"normal\"", Synchronous::Normal), ("system = \"s.db\"\n[sqlite]\nsynchronous = \"full\"", Synchronous::Full)];
+    for (text, synchronous) in cases {
+      assert_eq!(Config::parse(text, Path::new("/app")).unwrap().sqlite, Sqlite { synchronous }, "{text}");
+    }
+  }
+
+  #[test]
   fn refuses_malformed_config() {
     let cases = [
       "",
@@ -174,6 +199,8 @@ mod tests {
       "system = \"s.db\"\n[sync]\nrelays = [\"not a url\"]",
       "system = \"s.db\"\n[sync]\nbootstrap = [{node = \"nope\", relay = \"https://relay.example.org\"}]",
       "system = \"s.db\"\n[sync]\nmdns = \"loud\"",
+      "system = \"s.db\"\n[sqlite]\nsynchronous = \"off\"",
+      "system = \"s.db\"\n[sqlite]\npage_size = 8192",
     ];
     for text in cases {
       assert_eq!(Config::parse(text, Path::new("/app")).unwrap_err().status, 400, "{text}");

@@ -1,6 +1,6 @@
 //! Horizons on a replica: a horizon its electorate decided refuses the ops
-//! written past the channel's window, before its `as_of` and above their
-//! device's cutline, on every replica alike whatever order they arrive in,
+//! written past the channel's window, before its `as_of` and after their
+//! device's cutline op, on every replica alike whatever order they arrive in,
 //! undoing one that applied before the horizon arrived; one without a
 //! majority refuses nothing. Only the device that made a refused op notes it
 //! in `[@error]`. Behind a decided horizon each replica prunes its history,
@@ -50,11 +50,17 @@ impl Phone {
 
   // A horizon after the origin, as of a time, cutting each device's log at a
   // seq, recorded at a time from the phone at a seq, endorsed by the keys given.
-  fn horizon(&self, origin: &str, as_of: u64, cutline: &[(&str, u64)], (time, seq): (u64, u64), endorsers: &[&KeyPair]) -> Sent {
+  fn horizon(&self, origin: &str, as_of: u64, cutline: &[(&str, u64)], recorded: (u64, u64), endorsers: &[&KeyPair]) -> Sent {
     let cutline: BTreeMap<String, u64> = cutline.iter().map(|(device, seq)| (device.to_string(), *seq)).collect();
     let heads = cutline.iter().map(|(device, seq)| (device.clone(), Head { identity: "alice".into(), seq: *seq })).collect();
-    let proposal = Proposal { last_horizon: origin.into(), as_of, cutline, heads, stores: BTreeMap::new(), managers: vec!["alice".into()], evidence: vec![] };
-    let signed = endorsing(origin, &proposal.hash());
+    self.stating(origin, as_of, (cutline, heads), recorded, endorsers)
+  }
+
+  // A horizon after a link, as of a time, stating the cutline and heads
+  // given, recorded at a time from the phone at a seq, endorsed by the keys given.
+  fn stating(&self, last: &str, as_of: u64, (cutline, heads): (BTreeMap<String, u64>, BTreeMap<String, Head>), (time, seq): (u64, u64), endorsers: &[&KeyPair]) -> Sent {
+    let proposal = Proposal { last_horizon: last.into(), as_of, cutline, heads, stores: BTreeMap::new(), managers: vec!["alice".into()], evidence: vec![] };
+    let signed = endorsing(last, &proposal.hash());
     let endorsements = endorsers.iter().map(|key| Signed { device: key.public.clone(), signature: keys::sign(&keys::credentials(&key.secret).unwrap(), &signed) }).collect();
     sent(time, self.at(seq), "POST [channel]/horizon", json!(Horizon { proposal, endorsements }))
   }
@@ -135,6 +141,88 @@ fn behind_a_decided_horizon_a_replica_prunes_its_history_and_keeps_its_tables_an
   assert_eq!(hashes(), before, "each store's running cell hash folds in what was pruned, and its tables are as they were");
   assert_eq!(before[1].0, before[1].1, "the notes' running hash is the hash of their tables");
   assert_eq!(crate::ops::prune::behind(room.channel.log()).unwrap().map(|pruned| pruned.horizon), crate::ops::horizons::Horizons::read(&room.store().reader().unwrap()).unwrap().decided.last().map(|horizon| horizon.hash.clone()));
+}
+
+// An op that comes at or before its device's cutline op in the horizon a
+// replica pruned behind is already part of its state: one arriving again
+// after the prune, as a peer that has not pruned yet may send it to a device
+// that started from a snapshot, is dropped, never logged or run again.
+#[test]
+fn an_op_a_replica_pruned_behind_a_horizon_arriving_again_is_dropped() {
+  let phone = Phone::new();
+  let origin = phone.origin();
+  let hash = origin_hash(&origin);
+  let horizon = phone.horizon(&hash, 50, &[(&phone.key.public, 1)], (100, 2), &[&phone.key]);
+  let ops = [origin, note(10, phone.at(1), "before"), horizon, note(60, phone.at(3), "after")];
+  let (_directory, author) = device();
+  let rows: Vec<LogRow> = ops.iter().map(|sent| row(&author, sent)).collect();
+  let (_replica, carbon) = replica_of(device, &rows.iter().collect::<Vec<_>>());
+  let room = carbon.opened(ROOM).unwrap();
+  until(|| {
+    carbon.prune(&room.channel).unwrap();
+    crate::ops::prune::behind(room.channel.log()).unwrap().is_some()
+  });
+  let notes = opened(&carbon, &room.channel, "notes");
+  let held = || oplog::rows(room.channel.log()).unwrap().into_iter().map(|row| row.op.hash).collect::<BTreeSet<_>>();
+  let pruned = held();
+  for again in [&rows[0], &rows[1]] {
+    received(&carbon, ROOM, again.clone());
+  }
+  until(|| crate::ops::pointers::next_pending(room.store()).unwrap().is_none() && crate::ops::pointers::next_pending(notes.store()).unwrap().is_none());
+  assert_eq!(held(), pruned, "the origin and the cutline op stay out of the log");
+  assert_eq!(texts(&notes.store().reader().unwrap()).unwrap(), json!(["after", "before"]), "the note before the horizon ran once");
+}
+
+// A horizon that would refuse the channel's origin is refused itself, in
+// every order its ops arrive in: the chain's first link covers the origin's
+// device, and no horizon moves a device's cutline back. Were it decided, it
+// would refuse the origin it follows, undoing itself, which would let the
+// origin apply again, and so on without end.
+#[test]
+fn a_horizon_leaving_out_the_origins_device_is_refused_and_the_origin_stays() {
+  let (phone, tablet) = (Phone::new(), Phone::new());
+  let origin = phone.origin();
+  let hash = origin_hash(&origin);
+  let horizon = phone.horizon(&hash, 50, &[(&tablet.key.public, 0)], (100, 1), &[&phone.key]);
+  let ops = [origin, note(20, tablet.at(0), "tablet"), horizon, note(60, phone.at(2), "after")];
+  let settled = settles_on(device, "the origin left out", &ops, json!(["after", "tablet"]), json!([]));
+  let horizon = settled["settled"][0].as_array().unwrap().iter().find(|op| op[0] == "POST [channel]/horizon").unwrap().clone();
+  assert_eq!(horizon[2], json!(["error", ["service", "BAD_REQUEST"]]));
+}
+
+// A device that wrote before a horizon and nothing since keeps its place in
+// the next: pruning dropped its ops, and what a device holds carries the
+// last horizon's cutline and head for it, so the next horizon still names
+// it, is decided, and this device prunes behind it too.
+#[test]
+fn a_horizon_after_a_prune_keeps_the_place_of_a_device_quiet_since_and_is_pruned_behind() {
+  let (phone, tablet) = (Phone::new(), Phone::new());
+  let origin = phone.origin();
+  let hash = origin_hash(&origin);
+  let first = phone.horizon(&hash, 50, &[(&phone.key.public, 1), (&tablet.key.public, 0)], (100, 2), &[&phone.key]);
+  let ops = [origin, note(10, phone.at(1), "before"), note(20, tablet.at(0), "tablet"), first, note(60, phone.at(3), "after")];
+  let (_directory, author) = device();
+  let rows: Vec<LogRow> = ops.iter().map(|sent| row(&author, sent)).collect();
+  let (_replica, carbon) = replica_of(device, &rows.iter().collect::<Vec<_>>());
+  let room = carbon.opened(ROOM).unwrap();
+  let pruned = || crate::ops::prune::behind(room.channel.log()).unwrap().map(|pruned| pruned.horizon);
+  until(|| {
+    carbon.prune(&room.channel).unwrap();
+    pruned().is_some()
+  });
+  let chain = || carbon.read_tables(ROOM, carbondb_svc_channel::horizons::chain).unwrap();
+  let held = crate::ops::horizons::held_after(room.channel.log(), chain().last(), 80).unwrap();
+  assert_eq!(held.0, [(phone.key.public.clone(), 3), (tablet.key.public.clone(), 0)].into(), "the tablet's place carries over from the first horizon");
+  let second = phone.stating(&chain().last().unwrap().hash, 80, held, (120, 4), &[&phone.key, &tablet.key]);
+  received(&carbon, ROOM, row(&author, &second));
+  let decided = || crate::ops::horizons::Horizons::read(&room.store().reader().unwrap()).unwrap().decided;
+  until(|| decided().len() == 2);
+  until(|| {
+    carbon.prune(&room.channel).unwrap();
+    pruned() == Some(decided()[1].hash.clone())
+  });
+  let notes = opened(&carbon, &room.channel, "notes");
+  assert_eq!(texts(&notes.store().reader().unwrap()).unwrap(), json!(["after", "before", "tablet"]), "pruning removes history, not data");
 }
 
 // A channel's decided horizons, after its origin, on a device.

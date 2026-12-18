@@ -10,9 +10,11 @@
   ],
   "scripts": {
     "build": "npm run build --workspace carbondb",
-    "test": "cargo test --workspace --all-features && npm run build && npm test --workspaces --if-present"
+    "test": "cargo test --workspace --all-features && npm run build && npm test --workspaces --if-present",
+    "prepare": "husky"
   },
   "devDependencies": {
-    "@bytecodealliance/jco": "^1.42.0"
+    "@bytecodealliance/jco": "^1.42.0",
+    "husky": "^9.1.7"
   }
 }

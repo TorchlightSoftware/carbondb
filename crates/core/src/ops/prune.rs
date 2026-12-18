@@ -8,13 +8,16 @@
 //! the log no longer holds prunes them as it opens, so a prune a crash or a
 //! power loss cut short ends then (`crate::calls::recovery`).
 //! Nothing behind a horizon runs or is undone again, since every op behind
-//! it settled alike everywhere and any op arriving late behind it is refused.
+//! it settled alike everywhere, any op arriving late behind it is refused,
+//! and one it covers that arrives again after the prune is dropped
+//! (`pruned_past`).
 //!
 //! Of the ops there that did not apply, this device keeps its own, with
 //! their `[@error]` entries, for its app to drop or make again; the other
 //! devices' go with theirs. A device prunes behind a horizon only once it
-//! holds each device's log up to the horizon's cutline for it, and every op
-//! there has settled here; never by its clock. Which horizon it last pruned
+//! holds each device's log up to the horizon's cutline for it, or pruned it
+//! that far behind an earlier one, and every op there has settled here;
+//! never by its clock. Which horizon it last pruned
 //! behind is kept (`carbon_pruned`), so a horizon an exclusion undoes after
 //! stops the channel here (`crate::calls::horizons`).
 //!
@@ -26,10 +29,12 @@
 
 use std::collections::BTreeMap;
 
+use carbondb_svc_channel::horizons::Decided;
 use serde_json::json;
 
 use crate::Db;
 use crate::error::Result;
+use crate::ops::horizons;
 use crate::ops::oplog::{self, COLUMNS, LogRow};
 use crate::ops::results::Outcomes;
 
@@ -47,13 +52,37 @@ pub fn behind(log: &dyn Db) -> Result<Option<Pruned>> {
   Ok((!row.is_null()).then(|| Pruned { horizon: text(&row, "horizon"), op: text(&row, "op"), as_of: row["as_of"].as_u64().unwrap_or_default() }))
 }
 
-// Whether a log holds each device's ops up to its cutline: p2panda hands
-// each device's log over in order, so holding the op at a seq holds every
-// one before it.
-pub fn holds_to(log: &dyn Db, cutline: &BTreeMap<String, u64>) -> Result<bool> {
+// Whether a log holds each device's ops up to its cutline, given the
+// horizons decided, among them the one it was last pruned behind (`reaches`).
+pub fn holds_to(log: &dyn Db, cutline: &BTreeMap<String, u64>, decided: &[Decided]) -> Result<bool> {
   let held = log.all("SELECT device, MAX(seq) AS seq FROM carbon_oplog WHERE seq IS NOT NULL GROUP BY device", &[])?;
   let held: BTreeMap<String, u64> = held.iter().filter_map(|row| Some((text(row, "device"), row["seq"].as_u64()?))).collect();
-  Ok(cutline.iter().all(|(device, cut)| held.get(device).is_some_and(|seq| seq >= cut)))
+  Ok(reaches(&held, cutline, &pruned_cutline(log, decided)?))
+}
+
+// Whether a log was pruned past an op: it comes at or before its device's
+// cutline op in the horizon the log was last pruned behind, so it is part of
+// this device's state already, and arriving again it is dropped, never
+// logged or run. Before the first prune no op is.
+pub fn pruned_past(log: &dyn Db, decided: &[Decided], row: &LogRow) -> Result<bool> {
+  let Some(device) = row.op.device.as_deref() else { return Ok(false) };
+  Ok(!horizons::after_cutline(&pruned_cutline(log, decided)?, device, row.seq))
+}
+
+// The cutline of the horizon a log was last pruned behind, among the
+// horizons decided; none before its first prune.
+fn pruned_cutline(log: &dyn Db, decided: &[Decided]) -> Result<BTreeMap<String, u64>> {
+  let pruned = behind(log)?.and_then(|pruned| decided.iter().find(|horizon| horizon.hash == pruned.horizon));
+  Ok(pruned.map(|horizon| horizon.cutline.clone()).unwrap_or_default())
+}
+
+// Whether each device's log reaches its cutline: its highest seq held is at
+// or past it, since p2panda hands each device's log over in order, so
+// holding the op at a seq holds every one before it; or the cutline it was
+// last pruned behind is, since pruning dropped those ops, and a device that
+// wrote nothing since keeps its place from that horizon in the next.
+fn reaches(held: &BTreeMap<String, u64>, cutline: &BTreeMap<String, u64>, pruned: &BTreeMap<String, u64>) -> bool {
+  cutline.iter().all(|(device, cut)| [held, pruned].iter().any(|reached| reached.get(device).is_some_and(|seq| seq >= cut)))
 }
 
 // The ops a horizon's cutlines cover in a log: each device's up to its cutline.
@@ -109,6 +138,23 @@ mod tests {
     for (why, device, start, withholds) in cases {
       let starts: BTreeMap<String, u64> = [(device.to_string(), start)].into();
       assert_eq!(withheld(&starts, &cutline) == vec![device.to_string()], withholds, "{why}");
+    }
+  }
+
+  #[test]
+  fn a_log_reaches_a_cutline_through_what_it_holds_or_where_it_was_last_pruned() {
+    let seqs = |seqs: &[(&str, u64)]| seqs.iter().map(|(device, seq)| (device.to_string(), *seq)).collect::<BTreeMap<_, _>>();
+    let cutline = seqs(&[("phone", 4), ("tablet", 2)]);
+    type Case<'a> = (&'a str, &'a [(&'a str, u64)], &'a [(&'a str, u64)], bool);
+    let cases: [Case; 5] = [
+      ("holding each device's ops to its cutline", &[("phone", 4), ("tablet", 3)], &[], true),
+      ("one device short of it", &[("phone", 4), ("tablet", 1)], &[], false),
+      ("the tablet quiet since it was pruned there", &[("phone", 5)], &[("phone", 1), ("tablet", 2)], true),
+      ("the tablet pruned short of it", &[("phone", 5)], &[("phone", 1), ("tablet", 1)], false),
+      ("a device never held", &[("phone", 5)], &[], false),
+    ];
+    for (why, held, pruned, holds) in cases {
+      assert_eq!(reaches(&seqs(held), &cutline, &seqs(pruned)), holds, "{why}");
     }
   }
 

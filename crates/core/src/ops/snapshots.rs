@@ -31,17 +31,17 @@ use serde_json::json;
 use crate::Db;
 use crate::error::{Result, internal, sqlite};
 use crate::ops::rewind;
-use crate::store::Store;
+use crate::store::{Store, Synchronous};
 
 // Build a store's snapshot at a time into a new file: a copy of its
 // committed state, with the ops placed from then on undone, newest first,
 // and the core's record of results dropped, its tables' cell hash its base.
 // Answers that hash.
-pub fn build(store: &Path, into: &Path, as_of: u64) -> Result<String> {
+pub fn build(store: &Path, into: &Path, as_of: u64, synchronous: Synchronous) -> Result<String> {
   let source = Connection::open_with_flags(store, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sqlite)?;
   source.execute("VACUUM INTO ?1", [into.to_string_lossy()]).map_err(sqlite)?;
   drop(source);
-  let copy = Store::open(into)?;
+  let copy = Store::open(into, synchronous)?;
   let later = rewind::placed_from(&copy, as_of)?;
   copy.write(|copy| later.iter().rev().try_for_each(|op| copy.undo(&op.changeset)))?;
   ["carbon_result", "carbon_write", "carbon_read"].iter().try_for_each(|table| copy.run(&format!("DELETE FROM {table}"), &[]).map(|_| ()))?;
@@ -52,8 +52,8 @@ pub fn build(store: &Path, into: &Path, as_of: u64) -> Result<String> {
 }
 
 // Check a snapshot of a store against the cell hash a horizon's endorsers signed for it.
-pub fn check(snapshot: &Path, signed: &str) -> Result<()> {
-  let held = Store::open(snapshot)?.cell_hash()?.to_hex();
+pub fn check(snapshot: &Path, signed: &str, synchronous: Synchronous) -> Result<()> {
+  let held = Store::open(snapshot, synchronous)?.cell_hash()?.to_hex();
   match held == signed {
     true => Ok(()),
     false => Err(internal(format!("A snapshot's cell hash is {held}, not the {signed} its horizon's endorsers signed"))),
@@ -110,13 +110,13 @@ mod tests {
     apply(&store, &place("fourth", 40), "DELETE FROM note WHERE id = 'b'");
     let signed = crate::ops::results::cells_as_of(&store, Some(&crate::ops::pointers::Pointer { hash: String::new(), time: 25, device: None })).unwrap().to_hex();
     let into = directory.path().join("snapshot.db");
-    assert_eq!(build(store.path(), &into, 25).unwrap(), signed, "the hash as of 25");
-    let snapshot = Store::open(&into).unwrap();
+    assert_eq!(build(store.path(), &into, 25, Synchronous::Normal).unwrap(), signed, "the hash as of 25");
+    let snapshot = Store::open(&into, Synchronous::Normal).unwrap();
     assert_eq!(snapshot.all("SELECT id, text FROM note ORDER BY id", &[]).unwrap(), vec![json!({"id": "a", "text": "one"}), json!({"id": "b", "text": "two"})]);
     assert_eq!(snapshot.all("SELECT hash FROM carbon_result UNION ALL SELECT hash FROM carbon_write", &[]).unwrap(), Vec::<serde_json::Value>::new(), "no record of results");
     assert_eq!(crate::ops::results::cells_as_of(&snapshot, None).unwrap().to_hex(), signed, "its cell hash starts from its tables");
-    assert!(check(&into, &signed).is_ok());
-    assert!(check(&into, &crate::store::cells::CellHash::empty().to_hex()).is_err(), "another hash");
+    assert!(check(&into, &signed, Synchronous::Normal).is_ok());
+    assert!(check(&into, &crate::store::cells::CellHash::empty().to_hex(), Synchronous::Normal).is_err(), "another hash");
     assert_eq!(store.all("SELECT id, text FROM note ORDER BY id", &[]).unwrap(), vec![json!({"id": "a", "text": "three"})], "the store itself is untouched");
   }
 

@@ -318,6 +318,9 @@ impl Carbon {
     if !rewind::fits_in_place(&ran.sets, later) {
       return self.rewind(space, op, effects.made().map(<[Made]>::to_vec), later);
     }
+    if !later.is_empty() {
+      space.fit_in_place();
+    }
     let ended = self.end(space, op, &ran, result.map_err(|error| Failure { outcome: Outcome::Error, by, error, noted: true }), effects.made());
     match ended.and_then(|(settled, kept)| self.unmake_refused(&settled, effects.made()).map(|_| (settled, kept))) {
       Ok((settled, kept)) => {

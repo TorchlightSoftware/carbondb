@@ -129,7 +129,7 @@ mod tests {
 
   fn store() -> (tempfile::TempDir, Store) {
     let directory = crate::testing::directory();
-    let store = Store::open(&directory.path().join("space.db")).unwrap();
+    let store = Store::open(&directory.path().join("space.db"), crate::store::Synchronous::Normal).unwrap();
     store.run_batch("CREATE TABLE message (id TEXT PRIMARY KEY, text TEXT)").unwrap();
     (directory, store)
   }

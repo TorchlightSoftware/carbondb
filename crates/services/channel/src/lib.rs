@@ -219,7 +219,9 @@ fn json_column(row: &Value, column: &str) -> Result<Vec<String>> {
 
 // Write the origin, and start the horizon chain with it: its first link,
 // whose one head is the origin's device, under its author, so the managers'
-// devices vote on the first horizon.
+// devices vote on the first horizon; and whose cutline covers the origin,
+// its device's first op, so no horizon can leave it out: one that refused
+// the origin would undo the chain it follows (`check_horizon`).
 fn write_origin(context: &dyn HandlerContext, origin: Origin) -> Result<Value> {
   if !context.get("SELECT 1 AS present FROM origin", &[])?.is_null() {
     return Err(conflict("A channel's origin is written once"));
@@ -233,8 +235,9 @@ fn write_origin(context: &dyn HandlerContext, origin: Origin) -> Result<Value> {
   }
   let op = context.op().ok_or_else(|| bad_request("A channel's origin is an op"))?;
   let heads = op.device.as_ref().map(|device| json!({device: {"identity": op.author, "seq": 0}})).unwrap_or_else(|| json!({}));
-  let link = [json!(op.hash), json!(op.time), json!(heads.to_string()), json!(json!(origin.manage).to_string())];
-  context.run("INSERT INTO horizon (hash, last_horizon, as_of, cutline, heads, stores, managers, electorate) VALUES (?, NULL, ?, '{}', ?, '{}', ?, '[]')", &link)?;
+  let cutline = op.device.as_ref().map(|device| json!({device: 0})).unwrap_or_else(|| json!({}));
+  let link = [json!(op.hash), json!(op.time), json!(cutline.to_string()), json!(heads.to_string()), json!(json!(origin.manage).to_string())];
+  context.run("INSERT INTO horizon (hash, last_horizon, as_of, cutline, heads, stores, managers, electorate) VALUES (?, NULL, ?, ?, ?, '{}', ?, '[]')", &link)?;
   Ok(json!(origin))
 }
 

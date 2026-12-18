@@ -110,7 +110,7 @@ impl Carbon {
   pub(crate) fn prune(self: &Rc<Self>, channel: &Rc<Channel>) -> Result<()> {
     let horizons = self.horizons(channel)?;
     let Some(last) = horizons.decided.last() else { return Ok(()) };
-    if self.prune_behind(channel, last)? {
+    if self.prune_behind(channel, last, &horizons)? {
       self.tend_node_logs(&channel.id, &last.cutline);
     }
     Ok(())
@@ -118,12 +118,12 @@ impl Carbon {
 
   // Prune a channel's history behind a horizon, when this device is ready
   // to; answers whether it is pruned behind it, now or before.
-  fn prune_behind(self: &Rc<Self>, channel: &Rc<Channel>, last: &carbondb_svc_channel::horizons::Decided) -> Result<bool> {
+  fn prune_behind(self: &Rc<Self>, channel: &Rc<Channel>, last: &carbondb_svc_channel::horizons::Decided, horizons: &Horizons) -> Result<bool> {
     let log = channel.log();
     if prune::behind(log)?.is_some_and(|pruned| pruned.horizon == last.hash) {
       return Ok(true);
     }
-    if !prune::holds_to(log, &last.cutline)? {
+    if !prune::holds_to(log, &last.cutline, &horizons.decided)? {
       return Ok(false);
     }
     let stores = self.stores_in(channel)?;

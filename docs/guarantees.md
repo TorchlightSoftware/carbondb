@@ -38,6 +38,8 @@ Services are the building block for business logic.  Each service includes:
 
 - **Every member's device holds every service in the channel,** so data that must stay partitioned goes in another channel.
 - **A service reaches only services in its own channel.** Channels nest through refs, which only point and grant nothing; where a channel nests is set when it is created.
+- **Read access is membership.** A channel travels encrypted under one group key (p2panda's data encryption scheme), which new members receive, so they read everything the channel holds, earlier data included. If you don't trust someone with the data, don't make them a member; [remote access](../stories/remote-access.md) is the route to roles over what a non-member reads.
+- **Removing a member rotates the channel's key,** so they cannot decrypt what is written after; what their devices already received stays with them.
 - **Access is per channel:** `pull`, `read`, `write` or `manage`, on every service in it. `manage` is what changing the channel takes: adding services, inviting, welcoming or removing members, and refs. An empty manage list means no one may change the channel.
 - **Removal is a position in the oplog, never a time.** Removing a member, a member leaving, or revoking a lost device records, for each device covered, the last op of its log the remover held: ops up to it stay; ops past it are denied on every replica, `403 DENIED`, and what depended on them fails. Welcoming the identity again ends a removal from the welcome on; a revoked device never comes back, and rejoins under a new key.
 

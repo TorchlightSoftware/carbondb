@@ -123,10 +123,20 @@ pub fn probed() -> (tempfile::TempDir, Rc<Carbon>, Timers, Identity) {
   (directory, carbon, timers, identity)
 }
 
+// A test's config, its logs and stores committing as `[sqlite]` says.
+pub fn config_on(sqlite: &crate::config::Sqlite) -> String {
+  format!("{}[sqlite]\n{}", config(), toml::to_string(sqlite).unwrap())
+}
+
 // The same, with the timers it schedules on.
 pub fn timed() -> (tempfile::TempDir, Rc<Carbon>, Timers) {
+  timed_on(&crate::config::Sqlite::default())
+}
+
+// The same, its logs and stores committing as `[sqlite]` says.
+pub fn timed_on(sqlite: &crate::config::Sqlite) -> (tempfile::TempDir, Rc<Carbon>, Timers) {
   let directory = directory();
-  std::fs::write(directory.path().join("carbondb.toml"), config()).unwrap();
+  std::fs::write(directory.path().join("carbondb.toml"), config_on(sqlite)).unwrap();
   let timers = Timers::default();
   let carbon = Carbon::open(&directory.path().join("carbondb.toml"), timers.schedule(), tasks()).unwrap();
   register_notes(&carbon);

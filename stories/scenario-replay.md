@@ -1,6 +1,6 @@
 # Replicas should converge on every generated scenario, and each run should be measured
 
-Status: agreed — first commit implemented (scenario format, replay, chat generator, shrinking, probes); the game workload and the read and write checks are next
+Status: agreed — first commit implemented (scenario format, replay, chat generator, shrinking, probes, and docs/performance.md written from them); the game workload and the read and write checks are next
 
 ## Why
 
@@ -27,7 +27,12 @@ Each run reports, per replica:
 
 - **Bytes per op,** by table and index, read from SQLite's `dbstat` virtual table, which the bundled SQLite includes; reported as a fixed part per op and a part per payload byte, so it holds across message sizes. p2panda's share is measured separately, from a run with nodes, since the replay has none.
 - **Apply time per op.**
-- **Rewinds:** how many, and how many ops each one undid and ran again.
+- **Rewinds:** how many, and how many ops each one undid and ran again; and how many late ops applied in place without one.
+- **What a device keeps over time,** for a steady chat whose channel decides a horizon every hour of its ops' time and prunes behind it: ops applied and still in the log, the services' data, and the history beside it.
+
+Beside the chat, a hot row (one message edited over and over, its edits arriving newest first or in blocks) makes rewinds of a known size, and a device offline for a stretch receives the others' ops from it together. The doc names catching up Optimistic, Typical and Worst case, and the measuring tool checks each load keeps the promise its name makes before it writes.
+
+A release run writes these numbers into the tables of [docs/performance.md](../docs/performance.md), between markers in its prose, so git history compares runs over time: the light loads before each commit that changes `crates/core`, and the heavy ones when a release is stamped, through the pre-commit hook in `.husky/`. Each load's raw numbers are also kept as JSON in `target/scenario-reports`.
 
 ## First commit
 
@@ -44,8 +49,7 @@ These three give the first real numbers.
 
 ## Open
 
-- How runs are compared over time: each load's numbers are printed and kept as JSON in `target/scenario-reports`, which nothing keeps between machines yet.
-- Wall-clock behaviour (horizons, the five-minute hold, the two-hour expiry of unlisted devices) is out of these scenarios until the clock is injectable behind a test flag.
+- Wall-clock behaviour (voting on horizons, the five-minute hold, the two-hour expiry of unlisted devices) is out of these scenarios until the clock is injectable behind a test flag; horizons themselves are decided in the replay by the managers' device, signed by hand.
 - Which tests gate 1.0 waits for these numbers.
 
 ## Related

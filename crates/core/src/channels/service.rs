@@ -92,11 +92,13 @@ pub struct ServiceStore {
 }
 
 // What a store has done since it opened: how many times it ran an op's
-// handler, and the ops it undid to run them again, when a late op rewound it
-// or an op was taken up again because its cause or a row it read changed.
+// handler; how many late ops fit in place, applying without a rewind; and
+// the ops it undid to run them again, when a late op rewound it or an op was
+// taken up again because its cause or a row it read changed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct Work {
   pub runs: u64,
+  pub in_place: u64,
   pub rewinds: u64,
   pub taken_up: u64,
   // Ops undone by either, and the most one of them undid.
@@ -130,7 +132,7 @@ impl ServiceStore {
   // the core's own code, it needs no package to wait for.
   pub fn local(channel: &Rc<Channel>, service: &Rc<Service>) -> Result<Rc<ServiceStore>> {
     let id = channel.local(&service.name);
-    let space = Rc::new(ServiceStore::over(channel, &id, Store::open(&channel.store_path(&id))?, MIGRATIONS, local_runs(service))?);
+    let space = Rc::new(ServiceStore::over(channel, &id, channel.open_store_file(&id)?, MIGRATIONS, local_runs(service))?);
     space.set_up(service)?;
     Ok(space)
   }
@@ -145,7 +147,7 @@ impl ServiceStore {
   }
 
   pub fn open(channel: &Rc<Channel>, id: &str, runs: Runs) -> Result<ServiceStore> {
-    ServiceStore::over(channel, id, Store::open(&channel.store_path(id))?, MIGRATIONS, runs)
+    ServiceStore::over(channel, id, channel.open_store_file(id)?, MIGRATIONS, runs)
   }
 
   fn over(channel: &Rc<Channel>, id: &str, store: Store, migrations: &[Migration], runs: Runs) -> Result<ServiceStore> {
@@ -176,6 +178,11 @@ impl ServiceStore {
   // It ran an op's handler.
   pub(crate) fn ran(&self) {
     self.work.set(Work { runs: self.work.get().runs + 1, ..self.work.get() });
+  }
+
+  // A late op fit in place.
+  pub(crate) fn fit_in_place(&self) {
+    self.work.set(Work { in_place: self.work.get().in_place + 1, ..self.work.get() });
   }
 
   // It undid ops to run them again.
@@ -368,6 +375,7 @@ mod tests {
   use super::*;
   use crate::Routing;
   use crate::channels::channel::Kind;
+  use crate::store::Synchronous;
   use serde_json::json;
 
   fn notes() -> Runs {
@@ -375,7 +383,7 @@ mod tests {
   }
 
   fn channel(directory: &tempfile::TempDir) -> Rc<Channel> {
-    Rc::new(Channel::open(directory.path(), "room", None, Kind::Replicated).unwrap())
+    Rc::new(Channel::open(directory.path(), "room", None, Kind::Replicated, Synchronous::Normal).unwrap())
   }
 
   fn space() -> (tempfile::TempDir, Rc<ServiceStore>) {
@@ -419,7 +427,7 @@ mod tests {
   fn the_system_store_holds_a_stores_tables_and_the_system_tables_after_them() {
     let directory = crate::testing::directory();
     let system: &[Migration] = &[("system/0001_things", "CREATE TABLE carbon_system_thing (id TEXT PRIMARY KEY)")];
-    let root = ServiceStore::system(&channel(&directory), Store::open(&directory.path().join("system.db")).unwrap(), system, Rc::new(crate::services::carbon::service())).unwrap();
+    let root = ServiceStore::system(&channel(&directory), Store::open(&directory.path().join("system.db"), Synchronous::Full).unwrap(), system, Rc::new(crate::services::carbon::service())).unwrap();
     assert_eq!(applied(root.store()), [names(MIGRATIONS), names(system)].concat());
     assert!(root.answers(&Call::from_key("GET [@carbon]/identities").unwrap()));
   }

@@ -39,7 +39,7 @@ fn row(carbon: &Carbon, made: &Made) -> LogRow {
 // before any op a test makes.
 fn device() -> (tempfile::TempDir, Rc<Carbon>) {
   let (directory, carbon) = carbon();
-  let room = joined(&carbon, ROOM, "alice", &founding(&carbon, ROOM, &["notes"], 1));
+  let room = joined(&carbon, ROOM, "alice", &founding(&carbon, ROOM, &["notes"], 1, None));
   opened(&carbon, &room, "notes");
   (directory, carbon)
 }

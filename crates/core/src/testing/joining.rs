@@ -11,9 +11,11 @@
 //! nothing (`tests::replicas`), and what the channel names follows from the
 //! `[channel]` row alone.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use carbondb_svc_channel::horizons::{Head, Horizon, Policy, Proposal, Signed, endorsing};
 use carbondb_svc_channel::{Named, signed};
 use serde_json::{Value, json};
 
@@ -34,12 +36,13 @@ fn managers_device() -> &'static KeyPair {
 }
 
 // The rows founding a channel from its first time on: its origin, managed by
-// the founder, then the founder's naming of each service given, running the
-// package of its name.
-pub fn founding(carbon: &Carbon, channel: &str, services: &[&str], time: u64) -> Vec<LogRow> {
-  let origin = managers(carbon, FOUNDER, "POST [channel]/origin", json!({"kind": "team", "name": "Founded", "manage": [FOUNDER]}), time);
+// the founder and minting horizons when a policy is given, then the
+// founder's naming of each service given, running the package of its name;
+// published by the managers' device in that order, from seq 0.
+pub fn founding(carbon: &Carbon, channel: &str, services: &[&str], time: u64, horizons: Option<&Policy>) -> Vec<LogRow> {
+  let origin = managers(carbon, FOUNDER, "POST [channel]/origin", json!({"kind": "team", "name": "Founded", "manage": [FOUNDER], "horizons": horizons}), time);
   let named = services.iter().enumerate().map(|(at, name)| naming(carbon, FOUNDER, name, &store_in(name, channel), time + 1 + at as u64));
-  std::iter::once(origin).chain(named).collect()
+  std::iter::once(origin).chain(named).enumerate().map(|(seq, row)| LogRow { seq: Some(seq as u64), ..row }).collect()
 }
 
 // The id of a service's store in a channel a test founds.
@@ -56,6 +59,23 @@ pub fn naming(carbon: &Carbon, manager: &str, name: &str, store: &str, time: u64
   let signature = keys::sign(&keys::credentials(&managers_device().secret).unwrap(), &claim);
   let input = json!({"name": named.name, "space": named.service, "package": named.package, "version": named.version, "calls": named.calls, "signature": signature});
   managers(carbon, manager, "POST [channel]/services", input, time)
+}
+
+// A horizon decided by the managers' device alone, as it published it, and
+// the hash the next one follows: after the link `last`, as of a time,
+// cutting each device's log at the seq given, with each device's latest op
+// the heads give, recorded at a time as the managers' device's next op after
+// its head. The managers' device is the whole electorate while fewer devices
+// write than the channel's policy asks to vote instead
+// (`carbondb_svc_channel::horizons::electorate`), so it is a head here.
+pub fn deciding(carbon: &Carbon, last: &str, as_of: u64, (cutline, heads): (BTreeMap<String, u64>, BTreeMap<String, Head>), time: u64) -> (LogRow, String) {
+  let device = managers_device();
+  let seq = heads[&device.public].seq + 1;
+  let proposal = Proposal { last_horizon: last.into(), as_of, cutline, heads, stores: BTreeMap::new(), managers: vec![FOUNDER.into()], evidence: vec![] };
+  let hash = proposal.hash();
+  let signature = keys::sign(&keys::credentials(&device.secret).unwrap(), &endorsing(last, &hash));
+  let horizon = Horizon { proposal, endorsements: vec![Signed { device: device.public.clone(), signature }] };
+  (LogRow { seq: Some(seq), ..managers(carbon, FOUNDER, "POST [channel]/horizon", json!(horizon), time) }, hash)
 }
 
 // A `[channel]` op a manager made from the managers' device, as it published it.
@@ -98,7 +118,7 @@ mod tests {
   fn a_device_joining_a_channel_opens_each_service_its_founding_rows_name_whatever_order_they_arrive_in() {
     for reversed in [false, true] {
       let (_directory, carbon) = carbon();
-      let mut rows = founding(&carbon, "room", &["notes"], 1);
+      let mut rows = founding(&carbon, "room", &["notes"], 1, None);
       if reversed {
         rows.reverse();
       }

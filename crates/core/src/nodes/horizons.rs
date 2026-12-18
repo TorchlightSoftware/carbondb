@@ -37,7 +37,7 @@ use crate::channels::channel::Channel;
 use crate::error::Result;
 use crate::keys;
 use crate::ops::clock::wall;
-use crate::ops::horizons::{self, held_before, ops_between};
+use crate::ops::horizons::{self, held_after, ops_between};
 use crate::ops::pointers::Pointer;
 use crate::ops::reads::Reading;
 use crate::ops::results;
@@ -216,9 +216,11 @@ impl Carbon {
     Ok(due.then_some(as_of))
   }
 
-  // What this device holds in a channel before a time, as a proposal states it.
+  // What this device holds in a channel before a time, after its chain's
+  // last link, as a proposal states it.
   fn view(self: &Rc<Self>, channel: &Rc<Channel>, as_of: u64) -> Result<View> {
-    let (cutline, heads) = held_before(channel.log(), as_of)?;
+    let last = self.read_tables(&channel.id, |db| Ok(chain::chain(db)?.pop()))?;
+    let (cutline, heads) = held_after(channel.log(), last.as_ref(), as_of)?;
     let place = Pointer { hash: String::new(), time: as_of, device: None };
     let mut stores = BTreeMap::new();
     for store in self.replicated_stores_in(channel)? {

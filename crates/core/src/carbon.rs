@@ -33,7 +33,7 @@ use crate::ops::clock::Clock;
 use crate::ops::op::stamp;
 use crate::services::carbon::{self as local, Identity};
 use crate::services::{BUILTINS, Service, Services};
-use crate::store::Store;
+use crate::store::{Store, Synchronous};
 use crate::wasm::{self, Package};
 use crate::{Actor, Call, Op};
 
@@ -84,9 +84,9 @@ impl Carbon {
     wasm::keep_in(&config.compiled);
     let builtins = BUILTINS.iter().map(|(name, bytes)| Package::read(bytes).map(|package| (*name, package))).collect::<Result<Vec<_>>>()?;
     let services = Services::builtin()?;
-    let system_channel = Rc::new(Channel::open(config.directory(), "system", None, Kind::Local)?);
-    let system_store = Store::open(&config.system)?;
-    system_store.every_commit_on_disk()?;
+    let system_channel = Rc::new(Channel::open(config.directory(), "system", None, Kind::Local, config.sqlite.synchronous)?);
+    // It holds what nothing else can rebuild, such as the device's keys, and changes rarely.
+    let system_store = Store::open(&config.system, Synchronous::Full)?;
     let system = Rc::new(ServiceStore::system(&system_channel, system_store, local::SYSTEM_MIGRATIONS, services.get("carbon")?)?);
     let carbon = Rc::new(Carbon {
       config,

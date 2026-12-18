@@ -47,7 +47,7 @@ We're looking for enthusiasts in the decentralized/p2p space who care about pers
 - Introductions to funding, partnerships, and companies and communities who find this work valuable.
 - Anyone who wants to organize events, work on marketing & promotion, or hack on the code with us.
 
-This is the early phase of CarbonDB: we're still working out the API footprint, running through performance testing, and making sure it fulfills its core promises.  **Please don't build put sensitive production data in CarbonDB until we are further along in our quality testing.**
+This is the early phase of CarbonDB: we're still working out the API footprint, running through [performance testing](docs/performance.md), and making sure it fulfills its core promises.  **Please don't build put sensitive production data in CarbonDB until we are further along in our quality testing.**
 
 **CarbonDB is not designed for:**
 
@@ -74,6 +74,7 @@ This is the early phase of CarbonDB: we're still working out the API footprint, 
 - [ ] Proofs that an identity owns its accounts elsewhere ([public proofs](stories/public-identity-proofs.md)), and a paper key to recover it ([paper key](stories/paper-key.md)).
 - [ ] Messages reach people who were offline, made reliable by always-on relay devices ([p2panda sync](stories/p2panda-sync.md#nodes-and-network)).
 - [ ] Teams within companies: a removal reaches every team, and a manager deletes a channel or a service ([removing members](stories/remove-member.md)).
+- [ ] A manager removes a member and reverts their recent changes ([reverting a member](stories/revert-member.md)).
 - [ ] Files shared in a channel ([file bindings](stories/file-bindings.md)).
 - [ ] An app hears when a write fails after merge, in a form it already handles ([rejected after merge](stories/rejected-after-merge.md)).
 - [ ] HTTP access for identities outside a channel, each seeing what its roles allow ([remote access](stories/remote-access.md)).
@@ -99,6 +100,8 @@ The API is currently in flux, and we don't have any support for data migrations 
 
 ## Development
 
+`npm install` at the root installs the pre-commit hook (husky, from `.husky/`): a commit that changes `crates/core` measures the light performance loads into [docs/performance.md](docs/performance.md), a few minutes, and one that changes the workspace version in `Cargo.toml` measures the release-scale loads too, an hour or more. `HUSKY=0 git commit` skips it.
+
 `npm test` runs everything: the Rust tests, a native build, the JS services built into components, and the JS and end-to-end tests. It needs Rust and Node 22. After changing a builtin service, ServiceBindings or the `[chat]` package, `scripts/build-components` rebuilds the committed components; it needs the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`), and Node to rebuild `[chat]`.
 
 ## Repository
@@ -113,3 +116,25 @@ The API is currently in flux, and we don't have any support for data migrations 
 - [perspectives/](perspectives/): reviews and position notes from contributors.
 
 Terminology follows the [Vision for Decentralized Web](https://github.com/bitmage/vision-for-decentralized-web) wiki.
+
+## FAQ
+
+**How can SQL converge without CRDTs?** Every device applies a channel's writes in one total order, by a hybrid logical clock, and re-runs the same deterministic handlers on them, so each device's state is a function of the writes it holds ([the shared order](docs/internals.md#the-shared-order)). Nothing searches for a merge: a write's place in the order is fixed the moment it is made.
+
+**What happens to writes I make offline?** Within the channel's window, CarbonDB resolves them automatically: each takes its place in the order and your service's rules run on it there, on every device alike. A write that arrives after the window is refused, and the app can rebase it: re-issue it at the present time ([horizons and pruning](docs/guarantees.md#horizons-and-pruning)).
+
+**Why a 48-hour window?** It's a default, not a limit of the design. A longer window lets devices stay offline longer; a shorter one keeps less history and bounds how far back a late write can reach. A window closes only once its devices agree on a horizon and enough writes have gathered, so a quiet channel holds it open longer ([horizons](docs/internals.md#horizons)).
+
+**Can merging blow up, as Darcs' patch merging could?** A late write re-runs at most the later writes in its own service, back to the last horizon, so the window bounds the cost. Devices coming back online are measured in [performance](docs/performance.md#devices-that-come-back-online), and the game workload stress-tests deep rewinds across services ([scenario replay](stories/scenario-replay.md)).
+
+**Does it need a server or coordination?** No. Rules over shared state, such as a name claimed once or a balance that never goes negative, hold without coordination because every device orders the writes and re-runs the rules; the price is rewinds and a window ([invariant confluence](docs/comparisons.md#holochain)). Writes that must never conflict belong on a server.
+
+**What stops a member from abusing a channel?** Every write runs within a quota of work counted alike on every device ([quota and timeouts](docs/lifecycle.md#quota-and-timeouts)), and a manager can remove a member, denying everything they write afterwards ([removal](docs/guarantees.md#channels-and-access)); reverting their recent changes is on the way to 1.0 ([reverting a member](stories/revert-member.md)).
+
+**How much disk does it take?** Each write's history is kept for the window so late writes can rewind; after a horizon, devices prune it and keep only your services' tables ([performance](docs/performance.md#how-much-disk-a-channel-takes-over-time)).
+
+**What do new members see?** Everything the channel holds now, as in a shared board: they join from a snapshot and can decrypt earlier data. Removing a member rotates the channel's key, so they read nothing written after; what they already received stays with them ([channels and access](docs/guarantees.md#channels-and-access)).
+
+**Can I limit what a member reads?** Read access is membership: every member's device holds the whole channel. If you don't trust someone with the data, don't make them a member; give them HTTP access to just what their roles allow ([remote access](stories/remote-access.md)).
+
+**How does it compare with other systems?** See [CarbonDB compared](docs/comparisons.md): Firebase, PowerSync, Automerge, Holochain and p2panda.

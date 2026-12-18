@@ -348,4 +348,295 @@ Does that mean that this per-device setting has to match on all devices in the c
 
 ---
 
+    index or a table of its own should fix it
+
+Why not just add an index?
+
+    Every Reader opens its own SQLite connection
+
+Connection pooling would be good.  What about using one connection for a whole frame?
+
+    Making a new wasm instance per call, plus QuickJS, is about half the CPU.
+
+Why are we doing that?  Isolation of one service from another: yes.  But isolation of calls from each other?  I don't know that it is necessary.  I would be fine caching the wasm instance.  I think we should unless we have a good reason not to.
+
+I agree with your other proposals.
+
+---
+
+    - Proposal: merge the pointer into the result. A row with no outcome yet is pending, with a partial index over just those rows in the shared order.
+
+Ok.
+
+    A pool keeps connections open, with their schema already parsed, and each read still starts its own snapshot.
+
+Do that.
+
+    There is a good reason for a fresh instance per call: every replica has to compute the same result and burn the same fuel for an op
+
+Weren't you telling me that WASM execution is most of the execution time?  There should be something we can do about that, right?
+
+---
+
+    First, a correction: the wasm guest is most of the CPU only at NORMAL. At FULL, which is what we ship, syncing is about 85% of apply time and the guest about 6%
+
+I'm confused.  Didn't you tell me a minute ago that we would be switching to NORMAL, given that the performance benefits are much better?
+
+---
+
+    a power loss can drop the log's last commits after p2panda has already acknowledged them
+
+And I asked you if we couldn't just restore the node from a snapshot on the horizon, and you said no, but I don't remember us resolving that conversation very clearly.
+
+    What we agreed: the comparison loads used NORMAL only to price the syncs, as a test-only setting
+
+Ok, I didn't realize that's what I was agreeing to.
+
+    So the two figures describe different situations:
+    - Today, at FULL: syncing is about 85% of an op's apply time, and the guest about 6%.
+    - After batching: ops that arrive in a sync look much like the NORMAL profile, where the guest is about 40% and leads. An op that arrives alone by gossip still pays its own syncs, about 20 ms.
+
+Can we do better than that?  I'm not satisfied that we've fully explored the "ways to recover from a power outtage" and I'm not satisfied that we're taking a performance hit to optimize for a scenario that probably happens pretty rarely.  It's important that we be able to recover consistency after a power outtage of course, but I think we can do so without the penalty.
+
+---
+
+    That would let received ops apply in about 3 ms instead of 20, whether or not we batch frames.
+
+Yes.  We absolutely need to do that.
+
+    A recovery step when the device starts could repair every loss locally, without waiting for a horizon
+
+Yes.
+
+I think you can just implement this yes?  Do you need a plan beyond what we've discussed?
+
+---
+
+    Log mark: a number the log records every so often, and that each result keeps
+
+Is this just the hash of the most recent op that's been applied?
+
+    A power loss leaves the log with every mark up to some latest one, so any result stamped earlier than that is safe.
+
+This is confusing language.  I think you mean that anything before the mark has been applied.
+
+    I avoided "checkpoint"
+
+Good.
+
+    the record of ops waiting to be taken up again
+
+I don't know what "waiting to be taken up again" means.  Again, confusing language.  It doesn't tell me at all why they're waiting, and if by "taken up" you mean yet another term for "applied" please knock off the poetic license and use "applied" consistently.
+
+    docs/TERMS.md defines Reconsider for a changed cause, access or horizon
+
+Ok... you shouldn't reuse the term unless you're also reusing the mechanism behind it, which I don't think you are.  Can you show me a table of different phases of the application process, and the terms and mechanisms for various forms of reapplication?
+
+    Durable commit
+
+I'm confused: You had two things you wanted names for, and now you're showing me a third, along with a table that it needs to store values.  It's some form of durable commit, which I'm to believe is special and different from other commits.  How is it special or different, and why is this coming up now?
+
+---
+
+    Forgetting ops the log lost is almost never needed
+
+Ok, then let's simplify the code and get rid of this, and record this in docs/decisions.
+
+    The ack concern I raised earlier is not a problem
+
+Ok, so can you simplify the code related to that?
+
+    No test proves the FULL commits survive a real power loss
+
+Is that something we can simulate?
+
+    A store the replay makes isn't recorded in the channel's service table
+
+I'm not sure what you're talking about.  Why would a replay "make" a store?  Stores are made when we register services in a channel, right?  So is this a scenario where the registration op gets first applied during a replay?
+
+In general I would say that ops need to apply consistently whether they were replayed or otherwise, and if it's different from that it's a bug and we need to fix it.
+
+    Re-measure with NORMAL as the shipped default
+
+Yes, do that.
+
+---
+
+    Proposals (waiting for your go)
+
+    1. Remove forgetting and write the decision doc, as in point 2.
+    2. Profile chat-text-100 with samply and find the 4.5 ms per op.
+    3. Make the replay found its channel through ops and deliver through Carbon::receive; fix the shortcuts in tests/access.rs and tests/replicas.rs too. Do this before point 2's profile if the 404 path turns out to be the cause.
+    4. Acknowledge only the newest message per author on each release.
+    5. Build a LazyFS power-loss tool test.
+
+Go ahead.
+
+---
+
+    Skipping the sync for an empty list would save one sync per local write
+
+Do that.
+
+    Run the LazyFS test
+
+And that.
+
+    a dropped channel left its [@error] store files behind
+
+Investigate and fix that.
+
+    A test channel now has to be founded through real rows
+
+That's fine.
+
+---
+
+    CarbonDB's developers tracking regressions, or adopters judging whether it fits their use case?
+
+Both.  Primary audience is the latter, so write to them.  Devs will figure out what they need to do.
+
+---
+
+    Store::on_disk always resets the connection to synchronous = NORMAL after it runs
+
+Why is it doing that?  This should be set in the config.toml, and the code should honor it.
+
+I have updated performance.md.  In particular I say that this regenerates on each commit.  Can you investigate how to make that a true fact?
+
+Also, I think another angle of our testing should ask "How much gets transmitted over the network?"  And "How does the system perform in high latencies?"  I suppose we will answer this and other questions when we do our network testing, but ultimately I would like this added to the report.
+
+    ## Disk: history for the window, then your data
+
+That's a really awful title, and I'm not sure what this section is telling me overall.  You already told me in the previous section storage and application time per op with different settings.  If we're talking about horizons and long term storage here I would want these numbers to be totals.  Like:
+
+Store: 5000 ops (applied)
+Horizon: 2500 ops (retained)
+Store: 10MB
+Horizon: 30MB
+
+And then this should be varied for different workloads and horizon settings.  That would be sensible, whereas what you have there now... I don't think it tells me anything actionable that would help me determine whether to use CarbonDB or what settings to use.
+
+    ## Devices that come back online
+
+Ok, this is a great section to follow up with.  But:
+
+1) what's the purpose of showing so many examples?
+2) if you're trying to show a gradient of performance maybe split that out into separate tables rather than interweaving them.  I can look at different data sizes run with a single configuration and see a trend.  But that's harder to do when they're all clumped in together.
+3) I'd like to see some more "brutal thrashings" of the system.  This might be best in its own section so people don't confuse those numbers with well intentioned actors
+
+    how a store rewinds
+
+Correct me if I'm wrong: yesterday we implemented code that rewinds only the ops that were conflicting or altered, rather than rewinding all the ops.  Correct?  It might be nice to have some test scenarios that show that.
+
+    Optionally, drop the one-page tables (8 or 16 bytes per op) from the bytes-per-table table: they're noise for that audience.
+
+Yes.
+
+---
+
+    The hook would skip commits that touch nothing in crates/, Cargo.lock or packages/services
+
+We're really only testing core in this way, so you only need to look for changes to core.
+
+    The stamp can't name the commit it lands in
+
+That's fine and it doesn't matter.  Because the test results become an artifact that's a part of that commit, and they are restorable by git with that commit hash.
+
+    Hooks aren't versioned. Each clone has to run git config core.hooksPath .githooks once. An npm prepare script can do that.
+
+In the npm world you have husky.  I don't know if there's something similar in the Rust world.
+
+    Today the splice refuses a doc whose regions differ from those the run measured
+
+You're speaking gobbley gook a bit to my ears.  But what I want is: When we implement the network tests, the results will be output in the same document.  All of the sections will be present in the template/previous results.  And the two different test processes will just update their corresponding sections.  If you were just confirming that you don't need to add the network sections now, then yes: wait until we have the network tests.  I'm telling you this now so you can update the agenda topic that corresponds to that.
+
+    a realistic team chat at about 20k ops a day takes roughly a minute per replica. That's too slow for a pre-commit hook
+
+Hmm.  Maybe we have two separate perf tests: light and heavy.  Light runs with every commit.  Heavy gets updated when a new release is stamped.  Could that be automated and baked into the tooling?
+
+    Each table shows one gradient
+
+Yes, but with rewinds for instance the interesting thing you want to show is: for settings X Y and Z held constant, how does the system deal with 10, 100, 1000 rewinds?  Is it linear?
+
+    One row per load, with "online" and "catching up" columns
+
+What is the "online" and "catching up" column?  Does that mean processing the ops one at a time vs in batch?
+
+- A separate stress section. Candidates:
+  - a hot row: every edit hits one message
+  - 80% of ops late, one op per batch
+  - a device offline for a long stretch
+  - the game workload, already agreed as the stress test
+
+Agreed.  And many of these don't actually require stress over extended periods of time (minutes) they can be tested in fractions of a second, and therefore included in the main perf tests.
+
+The game workload... we'll see where it ends up and whether it's runnable in a reasonable time.
+
+    These stay apart from topic 4's lying peers.
+
+Yes.
+
+    Once an op does rewind, rewind::undo_set still undoes every later op that touched any table in its store
+
+I don't appreciate that we've gone back and forth on this several times.  I thought we were clear, and that you agreed to fix this, and dedicated a work effort to doing so.  I don't like finding out that it is not fixed.
+
+    Trimming one-page tables needs each file's page size in the measurement
+    Then rows that hold a single page in every load can be dropped
+
+I don't know what you're talking about.
+
+    #disk-history-for-the-window-then-your-data breaks when that section is renamed
+
+Fix it.
+
+Answer me particularly on:
+
+- light and heavy perf tests
+- correct gradient for horizon storage size results
+
+And then I'll have you shore up the perf tests first (along with your other proposals) and implement the "on commit" logic, and then in the next step I will have you implement more granular rewinds.  You can put that as its own topic.
+
+---
+
+    is a version change in Cargo.toml the right trigger for the heavy tests?
+
+Yes.
+
+    "Online" and "catching up" differ in the order ops arrive, not batching
+
+Would it be appropriate to offer figures for "Optimistic" and "Worst Case"?  That would catch my attention a lot more and help me to more quickly understand the figures.  Can you create tests that make those words true?
+
+    SQLite stores each table in 4 KB pages. A table with almost nothing in it still takes one page, which over 500 ops reads as "8 bytes per op".
+
+That makes sense.
+
+    Those rows are noise and get dropped, as you agreed.
+
+I don't know what that means.  Your context was laid out in terms of pages and now you're talking about rows.
+
+Are you ready to implement the test updates and the perf-report-on-commit?
+
+---
+
+    After the first prune, the next horizon is refused whenever some device has been quiet
+
+Um.  That sounds like something we should have tested for when horizons were implemented to begin with.  But ok.  Let's fix it now.  I thought that during the original implementation we agreed that the cutline would be retained.
+
+    That leaves one op per device behind forever.
+
+No... it just leaves it behind until the next horizon, where it will be replaced by a different one.
+
+    Carry entries forward
+
+I thought that during implementation we had problems with this which prevented it from being implemented this way.  If you CAN do that, then sure, go for it.  But I'm fine with you falling back to keeping the cutline.  It's immaterial to me.
+
+    A horizon that refuses the channel's own origin makes the core loop forever
+
+We've already discussed solutions to this.  1) you can't keep the origin op around because you don't have any control over p2panda's pruning.  2) we had discussed putting it in a separate table.  3) I think at some point you decided not to do that because you didn't think it was necessary?  But apparently you just didn't test the scenario where the problems would occur.
+
+Does this help you propose a proper solution?
+
+---
+
 

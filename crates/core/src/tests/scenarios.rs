@@ -4,26 +4,39 @@
 //!
 //! The ignored tests are tools: `write_the_scenario_corpus` writes the
 //! corpus `fixtures/workloads.json` names into `fixtures/scenarios`;
-//! `measure_the_loads` replays its loads and reports what they cost; and
-//! `search_for_divergence` draws scenarios from many seeds. A scenario that
-//! diverges is shrunk and kept in `fixtures/scenarios`, so every later run
-//! replays it. Run one with
-//! `cargo test -p carbondb --release measure_the_loads -- --ignored --nocapture`,
-//! and only some loads with `CARBONDB_LOADS=chat-text-100,chat-text-1000`.
+//! `measure_the_light_loads` and `measure_the_heavy_loads` replay the loads
+//! its light or heavy reports name, and write what they cost into their
+//! regions of `docs/performance.md` (the pre-commit hook runs the light ones
+//! when a commit changes the core, and the heavy ones when it stamps a
+//! release); and `search_for_divergence` draws scenarios from many seeds. A
+//! scenario that diverges is shrunk and kept in `fixtures/scenarios`, so
+//! every later run replays it. Run one with
+//! `cargo test -p carbondb --release measure_the_light_loads -- --ignored --nocapture`,
+//! and only some loads with `CARBONDB_LOADS=chat-text-100,chat-text-1000`,
+//! which prints their numbers and leaves the doc as it is.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
 use crate::Db;
+use crate::testing::scenarios::performance::{self, Report, Tier};
 use crate::testing::scenarios::*;
 
+fn talk() -> Talk {
+  Talk { members: 3, devices: 2, text: 20, edits: 15, deletes: 5 }
+}
+
 fn chat(ops: usize) -> Chat {
-  Chat { members: 3, devices: 2, ops, text: 20, edits: 15, deletes: 5, replicas: 2, frame: 6, late: 15 }
+  Chat { talk: talk(), ops, replicas: 2, late: Late::Partitions { frame: 6, late: 15 } }
 }
 
 fn spec(seed: u64, chat: Chat) -> Spec {
-  Spec { name: format!("chat-{seed}"), seed, workload: Workload::Chat(chat), pragmas: Default::default() }
+  drawn(seed, Workload::Chat(chat))
+}
+
+fn drawn(seed: u64, workload: Workload) -> Spec {
+  Spec { name: format!("drawn-{seed}"), seed, workload, settings: Settings::default() }
 }
 
 // An op of a hand-made chat scenario, made at `time` by a member's only device.
@@ -56,9 +69,14 @@ fn post_post_edit(late: Vec<Vec<usize>>) -> Scenario {
 // Replay a scenario, and fail when its replicas diverge, keeping the
 // scenario shrunk in the corpus for every later run to replay.
 fn converged(name: &str, scenario: &Scenario) -> Vec<Replica> {
-  let replicas = replay(scenario);
+  converged_on(name, scenario, &Settings::default())
+}
+
+// The same, on devices set up so.
+fn converged_on(name: &str, scenario: &Scenario, settings: &Settings) -> Vec<Replica> {
+  let replicas = replay(scenario, settings);
   if let Some(replica) = diverging(&replicas) {
-    let shrunk = shrink(scenario.clone(), |candidate| diverging(&replay(candidate)).is_some());
+    let shrunk = shrink(scenario.clone(), |candidate| diverging(&replay(candidate, settings)).is_some());
     let kept = corpus().join(format!("{name}-diverged.json"));
     shrunk.write(&kept);
     panic!("{name}: replica {replica} diverged from the first; shrunk to {} ops and kept at {}", shrunk.ops.len(), kept.display());
@@ -74,7 +92,7 @@ fn dice_draw_the_same_numbers_from_a_seed_everywhere() {
 
 #[test]
 fn a_spec_draws_the_same_whole_scenario_every_time() {
-  let cases = [("small", spec(1, chat(40))), ("larger", spec(2, chat(200))), ("mostly late, one op a frame", spec(3, Chat { late: 80, frame: 1, ..chat(50) }))];
+  let cases = [("small", spec(1, chat(40))), ("larger", spec(2, chat(200))), ("mostly late, one op a frame", spec(3, Chat { late: Late::Partitions { frame: 1, late: 80 }, ..chat(50) }))];
   for (why, spec) in cases {
     let drawn = generate(&spec);
     assert_eq!(drawn, generate(&spec), "{why}: drawn again");
@@ -160,6 +178,79 @@ fn a_late_post_of_another_message_applies_in_place_beside_an_edit() {
   assert_eq!(replicas[1].stores[0].work().rewinds, 0, "the edit looked its message up by its whole key, so another row's insert fits in place");
 }
 
+// Optimistic: a replica receiving every op as it is made, in the shared
+// order, runs each once, and no op arrives late to it; a replica catching
+// up receives some late, to fit in place or rewind.
+#[test]
+fn a_replica_online_throughout_runs_each_op_once_and_never_rewinds() {
+  let scenario = generate(&spec(7, chat(40)));
+  let replicas = converged("online throughout", &scenario);
+  let (live, late) = (replicas[0].stores[0].work(), replicas[1].stores[0].work());
+  assert_eq!((live.runs, live.rewinds, live.in_place, live.undone), (40, 0, 0, 0));
+  assert!(late.in_place + late.rewinds > 0, "a replica catching up receives ops late: {late:?}");
+}
+
+// A late op that conflicts with no op applied after it fits in place, and
+// is counted so.
+#[test]
+fn a_late_op_that_fits_in_place_is_counted_and_one_that_conflicts_rewinds() {
+  let fits = converged("fits", &post_post_edit(vec![vec![0], vec![2], vec![1]]));
+  let rewinds = converged("rewinds", &post_edit_delete(vec![vec![0], vec![2], vec![1]]));
+  let work = |replicas: &[Replica]| (replicas[1].stores[0].work().in_place, replicas[1].stores[0].work().rewinds);
+  assert_eq!(work(&fits), (1, 0), "the second member's late post fits beside the edit");
+  assert_eq!(work(&rewinds), (0, 1), "the late edit conflicts with the delete applied after it");
+}
+
+// Worst case and the rewind gradients: a hot row's late replica rewinds
+// exactly as its arrival promises. Reversed, every edit undoes every edit
+// made after it, the most any order can undo.
+#[test]
+fn a_hot_rows_late_replica_rewinds_as_its_arrival_promises() {
+  let cases = [
+    ("reversed", 8, Arrival::Reversed, Rewound { rewinds: 7, undone: 28, deepest: 7 }),
+    ("in blocks of three", 9, Arrival::Blocks { size: 3 }, Rewound { rewinds: 3, undone: 6, deepest: 2 }),
+    ("one block of five", 5, Arrival::Blocks { size: 5 }, Rewound { rewinds: 1, undone: 4, deepest: 4 }),
+    ("a last block of one rewinds nothing", 7, Arrival::Blocks { size: 3 }, Rewound { rewinds: 2, undone: 4, deepest: 2 }),
+  ];
+  for (why, edits, arrival, promised) in cases {
+    assert_eq!(arrival.rewound(edits), promised, "{why}");
+    let scenario = generate(&drawn(1, Workload::HotRow(HotRow { edits, text: 5, arrival })));
+    let late = converged(why, &scenario)[1].stores[0].work();
+    assert_eq!(Rewound { rewinds: late.rewinds, undone: late.undone, deepest: late.deepest }, promised, "{why}");
+  }
+}
+
+// A device offline for a stretch: its own ops arrive as it makes them, and
+// every other device's from the stretch together, once it is back.
+#[test]
+fn a_device_offline_receives_what_others_made_meanwhile_together() {
+  let scenario = generate(&spec(8, Chat { replicas: 1, late: Late::Offline { from: 25, to: 75 }, ..chat(40) }));
+  assert!(scenario.is_whole());
+  let frames = &scenario.replicas[1].frames;
+  let together = frames.iter().find(|frame| frame.len() > 1).expect("the stretch's ops from others arrive in one frame");
+  assert!(together.iter().all(|op| (10..30).contains(op) && scenario.ops[*op].device != "member-0-device-0"), "{together:?}");
+  let alone: Vec<usize> = frames.iter().filter(|frame| frame.len() == 1).map(|frame| frame[0]).collect();
+  assert!(alone.iter().filter(|op| (10..30).contains(*op)).all(|op| scenario.ops[*op].device == "member-0-device-0"), "within the stretch only its own arrive alone");
+  assert_eq!(together.len() + alone.len(), 40);
+}
+
+// A steady chat's replica keeps every op until a horizon passes it, then
+// prunes the ops older than the window from its log: its history levels off
+// while its data stays.
+#[test]
+fn a_steady_chats_replica_prunes_what_falls_behind_the_window() {
+  let steady = Steady { talk: talk(), per_day: 48, days: 3, window_hours: 24, measured_on: vec![1, 3] };
+  let scenario = generate(&drawn(9, Workload::Steady(steady.clone())));
+  let kept = kept_over_time(&scenario, &steady, &Settings::default());
+  let end = |day: u64| scenario.ops[0].time + day * DAY_MS;
+  let made = |from: u64, before: u64| scenario.ops.iter().filter(|made| made.time >= from && made.time < before).count();
+  assert_eq!((kept[0].day, kept[0].applied, kept[0].retained), (1, made(0, end(1)), made(0, end(1))), "nothing is behind the window on the first day");
+  assert_eq!((kept[1].day, kept[1].applied), (3, made(0, end(3))));
+  let window = |hours: u64| made(end(3) - hours * HOUR_MS, end(3));
+  assert!((window(24)..=window(26)).contains(&kept[1].retained), "the log keeps the window and at most an interval more: {} of {}", kept[1].retained, kept[1].applied);
+  assert!(kept[1].data > 0 && kept[1].history > 0);
+}
+
 #[test]
 fn a_replay_measures_the_bytes_of_the_log_and_each_service_table() {
   let scenario = post_post_edit(vec![vec![0, 1, 2]]);
@@ -180,7 +271,7 @@ fn a_replay_measures_the_bytes_of_the_log_and_each_service_table() {
 // takes up those it lost from its log.
 #[test]
 fn a_replica_that_lost_its_last_commits_to_a_power_loss_converges_once_its_ops_arrive_again() {
-  let scenario = generate(&spec(6, Chat { late: 40, ..chat(40) }));
+  let scenario = generate(&spec(6, Chat { late: Late::Partitions { frame: 6, late: 40 }, ..chat(40) }));
   let late = &scenario.replicas[1];
   let frames = late.frames.len();
   let chat = || File::Store("chat".into());
@@ -226,40 +317,241 @@ fn search_for_divergence() {
   }
 }
 
-// The loads `CARBONDB_LOADS` names, comma-separated, or every load when it
-// names none: one load alone is what a profiler runs.
-fn loads_to_measure() -> Vec<Spec> {
-  let loads = Workloads::read().loads;
-  let Ok(names) = std::env::var("CARBONDB_LOADS") else { return loads };
-  let names: BTreeSet<&str> = names.split(',').map(str::trim).collect();
-  let chosen: Vec<Spec> = loads.into_iter().filter(|spec| names.contains(spec.name.as_str())).collect();
-  assert_eq!(chosen.len(), names.len(), "CARBONDB_LOADS names a load fixtures/workloads.json does not: {names:?}");
-  chosen
+// The loads a tier's reports name, or of them those `CARBONDB_LOADS`
+// names, comma-separated: one load alone is what a profiler runs.
+fn loads_to_measure(workloads: &Workloads, tier: Tier) -> Vec<Spec> {
+  let named: BTreeSet<&str> = workloads.reports.iter().filter(|report| report.tier == tier).flat_map(|report| report.rows.iter().map(|row| row.load.as_str())).collect();
+  let chosen: Option<BTreeSet<String>> = std::env::var("CARBONDB_LOADS").ok().map(|names| names.split(',').map(|name| name.trim().to_string()).collect());
+  if let Some(chosen) = &chosen {
+    assert!(chosen.iter().all(|name| named.contains(name.as_str())), "CARBONDB_LOADS names a load no report of this tier does: {chosen:?}");
+  }
+  let wanted = |spec: &&Spec| named.contains(spec.name.as_str()) && chosen.as_ref().is_none_or(|chosen| chosen.contains(&spec.name));
+  workloads.loads.iter().filter(wanted).cloned().collect()
+}
+
+// A load replayed on the devices its settings describe, and what was
+// measured of it, kept as JSON in `target/scenario-reports`: what each
+// replica's replay cost, or for a steady chat what a replica kept each day.
+fn measured(spec: Spec) -> performance::Load {
+  let scenario = generate(&spec);
+  let measured = match &spec.workload {
+    Workload::Steady(steady) => performance::Measured::Kept(kept_over_time(&scenario, steady, &spec.settings)),
+    _ => performance::Measured::Replicas(converged_on(&spec.name, &scenario, &spec.settings).iter().map(|replica| Measure::of(&scenario, replica)).collect()),
+  };
+  println!("{}: report kept at {}", spec.name, keep_report(&spec, &measured).display());
+  let load = performance::Load { spec, measured };
+  keeps_its_promises(&load);
+  load
+}
+
+// What the doc's words for a load promise, checked against what it
+// measured: the replica online throughout runs each op once and never
+// rewinds (optimistic), and a hot row's late replica rewinds exactly as its
+// arrival says (the worst case, and the rewind gradients).
+fn keeps_its_promises(load: &performance::Load) {
+  let performance::Measured::Replicas(measures) = &load.measured else { return };
+  let (name, live) = (&load.spec.name, measures[0].work);
+  assert_eq!((live.runs, live.rewinds, live.in_place), (measures[0].ops as u64, 0, 0), "{name}: the replica online throughout runs each op once");
+  if let Workload::HotRow(hot) = &load.spec.workload {
+    let late = measures[1].work;
+    assert_eq!(Rewound { rewinds: late.rewinds, undone: late.undone, deepest: late.deepest }, hot.arrival.rewound(hot.edits), "{name}: the late replica rewinds as its arrival says");
+  }
+}
+
+// Measure a tier's loads, print its regions, and write them into the
+// performance doc, leaving every other tier's regions as they are.
+fn measure(tier: Tier) {
+  let workloads = Workloads::read();
+  let loads = loads_to_measure(&workloads, tier).into_iter().map(|spec| (spec.name.clone(), measured(spec))).collect();
+  let reports: Vec<&Report> = workloads.reports.iter().filter(|report| report.tier == tier).collect();
+  let regions = performance::regions(&performance::Run::here(), &reports, &loads);
+  for (name, contents) in &regions {
+    println!("\n{name}:\n{contents}");
+  }
+  let doc = performance::path();
+  if let Some(why) = unpublished(cfg!(debug_assertions), std::env::var_os("CARBONDB_LOADS").is_some()) {
+    println!("\n{} left as it is: {why}", doc.display());
+    return;
+  }
+  let spliced = performance::splice(&std::fs::read_to_string(&doc).unwrap(), &regions).unwrap_or_else(|why| panic!("{}: {why}", doc.display()));
+  std::fs::write(&doc, spliced).unwrap();
+  println!("\n{} written", doc.display());
+}
+
+// Why a run leaves the performance doc as it is, if it does: its numbers
+// must be a release build's, for every load.
+fn unpublished(debug: bool, some_loads: bool) -> Option<&'static str> {
+  match (debug, some_loads) {
+    (true, _) => Some("a debug build's times are many times a release build's; run with --release"),
+    (_, true) => Some("CARBONDB_LOADS measured only some loads"),
+    _ => None,
+  }
 }
 
 #[test]
-#[ignore = "a tool: replays the loads fixtures/workloads.json names and reports what they cost; CARBONDB_LOADS picks some by name"]
-fn measure_the_loads() {
-  let mut sizes = vec![];
-  println!("{:<28} {:>7} {:>4} {:>9} {:>9} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", "load", "replica", "ops", "payload", "bytes", "µs apply", "runs", "rewinds", "taken up", "undone", "deepest");
-  for spec in loads_to_measure() {
-    let scenario = generate(&spec);
-    let measures: Vec<Measure> = crate::store::tuning::with(&spec.pragmas, || converged(&spec.name, &scenario).iter().map(|replica| Measure::of(&scenario, replica)).collect());
-    for (at, measure) in measures.iter().enumerate() {
-      let work = measure.work;
-      println!("{:<28} {:>7} {:>4} {:>9.0} {:>9.0} {:>10} {:>6} {:>7} {:>8} {:>7} {:>7}", spec.name, at, measure.ops, measure.payload_per_op(), measure.bytes_per_op(), measure.applying_per_op().as_micros(), work.runs, work.rewinds, work.taken_up, work.undone, work.deepest);
-    }
-    let live = &measures[0];
-    for (table, bytes) in &live.bytes {
-      println!("    {table:<40} {:>9.0} bytes per op", *bytes as f64 / live.ops as f64);
-    }
-    if spec.pragmas.is_empty() {
-      sizes.push((live.payload_per_op(), live.bytes_per_op()));
-    }
-    println!("    report kept at {}", keep_report(&spec, &measures).display());
+#[ignore = "a tool, run before each commit that changes the core: replays the loads the light reports in fixtures/workloads.json name and writes them into docs/performance.md; CARBONDB_LOADS picks some by name"]
+fn measure_the_light_loads() {
+  measure(Tier::Light);
+}
+
+#[test]
+#[ignore = "a tool, run when a release is stamped: replays the loads the heavy reports in fixtures/workloads.json name and writes them into docs/performance.md; CARBONDB_LOADS picks some by name"]
+fn measure_the_heavy_loads() {
+  measure(Tier::Heavy);
+}
+
+// Two chats, each online throughout on one replica and catching up on
+// another, and a steady chat kept for three days: a load for every kind of
+// table.
+fn sample_loads() -> BTreeMap<String, performance::Load> {
+  use crate::channels::service::Work;
+  let measure = |payload: usize, oplog: u64, applying: u64, work: Work| Measure {
+    ops: 10,
+    payload,
+    bytes: [("log/carbon_oplog".to_string(), oplog), ("chat/carbon_meta".to_string(), 4096)].into(),
+    page_size: 4096,
+    applying: std::time::Duration::from_millis(applying),
+    work,
+  };
+  let (live, late) = (Work { runs: 10, ..Work::default() }, Work { runs: 25, in_place: 1, rewinds: 2, taken_up: 1, undone: 14, deepest: 9 });
+  let chat = |name: &str| Spec { name: name.into(), ..spec(1, chat(10)) };
+  let replicas = |text: usize| performance::Measured::Replicas(vec![measure(text * 10, 20_000, 33, live), measure(text * 10, 30_000, 50, late)]);
+  let steady = Steady { talk: talk(), per_day: 48, days: 3, window_hours: 24, measured_on: vec![1, 3] };
+  let kept = vec![Kept { day: 1, applied: 48, retained: 48, data: 30_000, history: 120_000 }, Kept { day: 3, applied: 144, retained: 60, data: 90_000, history: 2_500_000 }];
+  let loads = [
+    performance::Load { spec: chat("small"), measured: replicas(10) },
+    performance::Load { spec: chat("large"), measured: replicas(100) },
+    performance::Load { spec: Spec { name: "steady".into(), ..drawn(1, Workload::Steady(steady)) }, measured: performance::Measured::Kept(kept) },
+  ];
+  loads.into_iter().map(|load| (load.spec.name.clone(), load)).collect()
+}
+
+// A report of every kind of table on the sample loads.
+fn sample_reports() -> Vec<Report> {
+  let row = |label: Option<&str>, load: &str, replica: Option<usize>, day: Option<u64>| performance::Row { label: label.map(str::to_string), load: load.into(), replica, day };
+  let both = || vec![row(None, "small", None, None), row(None, "large", None, None)];
+  let report = |region: &str, table: performance::Table, rows: Vec<performance::Row>| Report { region: region.into(), tier: Tier::Light, table, rows };
+  vec![
+    report("run", performance::Table::Run, vec![]),
+    report("fit", performance::Table::Fit, both()),
+    report("cost", performance::Table::Cost, both()),
+    report("catching-up", performance::Table::CatchingUp, vec![row(Some("Optimistic"), "small", Some(0), None), row(Some("Typical"), "small", Some(1), None)]),
+    report("bytes", performance::Table::Bytes, both()),
+    report("storage", performance::Table::Storage, vec![row(Some("Quiet group"), "steady", None, Some(3))]),
+  ]
+}
+
+fn sample_regions(reports: &[Report]) -> BTreeMap<String, String> {
+  performance::regions(&sample_run(), &reports.iter().collect::<Vec<_>>(), &sample_loads())
+}
+
+fn sample_run() -> performance::Run {
+  performance::Run { commit: "abc1234".into(), changed: false, date: "2026-12-17".into(), machine: "a test".into() }
+}
+
+fn filled(regions: &[(&str, &str)]) -> BTreeMap<String, String> {
+  regions.iter().map(|(name, contents)| (name.to_string(), contents.to_string())).collect()
+}
+
+#[test]
+fn splicing_replaces_only_what_lies_between_a_regions_markers() {
+  let doc = "# Title\n\nProse before.\n\n<!-- measured: run -->\nold numbers\n<!-- /measured: run -->\n\nProse after.\n";
+  let regions = filled(&[("run", "new numbers")]);
+  let spliced = performance::splice(doc, &regions).unwrap();
+  assert_eq!(spliced, "# Title\n\nProse before.\n\n<!-- measured: run -->\n\nnew numbers\n\n<!-- /measured: run -->\n\nProse after.\n");
+  assert_eq!(performance::splice(&spliced, &regions).unwrap(), spliced, "splicing again changes nothing");
+}
+
+// The light run, the heavy run and later the network runs each fill their
+// own regions of the one doc.
+#[test]
+fn splicing_fills_the_regions_given_and_keeps_every_other() {
+  let doc = "<!-- measured: light -->\nold light\n<!-- /measured: light -->\n<!-- measured: heavy -->\nold heavy\n<!-- /measured: heavy -->\n";
+  let spliced = performance::splice(doc, &filled(&[("light", "new light")])).unwrap();
+  assert_eq!(spliced, "<!-- measured: light -->\n\nnew light\n\n<!-- /measured: light -->\n<!-- measured: heavy -->\nold heavy\n<!-- /measured: heavy -->\n");
+  assert_eq!(performance::regions_in(&spliced), BTreeSet::from(["light".to_string(), "heavy".to_string()]));
+}
+
+#[test]
+fn splicing_refuses_a_doc_lacking_a_region_given() {
+  let cases = [("a region the doc never opens", "prose only\n"), ("a region never closed", "<!-- measured: run -->\nold\n")];
+  for (why, doc) in cases {
+    assert!(performance::splice(doc, &filled(&[("run", "numbers")])).is_err(), "{why}");
   }
-  if sizes.len() > 1 {
-    let (fixed, per_byte) = fit(&sizes);
-    println!("bytes per op on the replica online throughout, at SQLite's defaults: {fixed:.0} + {per_byte:.2} per byte of payload");
+}
+
+// The cells of a markdown table's rows, after its header and rule.
+fn cells(table: &str) -> Vec<Vec<&str>> {
+  table.lines().skip(2).map(|row| row.trim_matches('|').split('|').map(str::trim).collect()).collect()
+}
+
+#[test]
+fn each_kind_of_table_renders_a_row_for_each_of_its_rows() {
+  let regions = sample_regions(&sample_reports());
+  let cases: [(&str, usize, Vec<&str>); 4] = [
+    ("cost", 0, vec!["small", "defaults", "10", "2410", "3.3", "5.0"]),
+    ("catching-up", 1, vec!["Typical", "10", "25", "2", "14", "9", "1", "50", "2.00"]),
+    ("bytes", 0, vec!["`log/carbon_oplog`", "2000", "2000"]),
+    ("storage", 0, vec!["Quiet group", "48", "24 h", "3", "144", "60", "90 KB", "2.5 MB", "2.6 MB"]),
+  ];
+  for (region, row, expected) in cases {
+    let rows = cells(&regions[region]);
+    assert_eq!(rows[row], expected, "{region}:\n{}", regions[region]);
+    assert!(rows.iter().all(|cells| cells.len() == expected.len()), "{region}: every row as wide as its header");
+  }
+  assert_eq!(cells(&regions["catching-up"])[0][..4], ["Optimistic", "10", "10", "0"]);
+  assert_eq!(regions["run"], "Measured 2026-12-17 on a test, from a release build of commit `abc1234`.");
+  assert!(regions["fit"].contains("about **2410 bytes, plus 0.0 bytes"), "{}", regions["fit"]);
+}
+
+// A table no load grew past the one page SQLite gives every table reads as
+// bytes per op but is a fixed page: it gets no line.
+#[test]
+fn the_bytes_table_leaves_out_a_table_holding_one_page_in_every_load() {
+  let bytes = &sample_regions(&sample_reports())["bytes"];
+  assert_eq!(cells(bytes).len(), 1, "{bytes}");
+  assert!(!bytes.contains("carbon_meta"), "{bytes}");
+}
+
+#[test]
+fn a_fit_needs_two_loads_and_a_report_needs_every_load_it_names() {
+  let reports: Vec<Report> = sample_reports().into_iter().map(|report| Report { rows: report.rows.into_iter().take(1).collect(), ..report }).collect();
+  assert!(!sample_regions(&reports).contains_key("fit"), "one load fits no line");
+  let unmeasured = Report { rows: vec![performance::Row { label: None, load: "gone".into(), replica: None, day: None }], ..sample_reports().remove(2) };
+  assert!(sample_regions(&[unmeasured]).is_empty(), "a load not measured leaves its report's region as it is");
+}
+
+#[test]
+fn only_a_release_build_measuring_every_load_writes_the_doc() {
+  let cases = [((false, false), true), ((true, false), false), ((false, true), false), ((true, true), false)];
+  for ((debug, some_loads), written) in cases {
+    assert_eq!(unpublished(debug, some_loads).is_none(), written, "debug {debug}, some loads {some_loads}");
+  }
+}
+
+#[test]
+fn the_performance_doc_holds_the_regions_the_reports_name_and_no_other() {
+  let doc = std::fs::read_to_string(performance::path()).unwrap();
+  let named: BTreeSet<String> = Workloads::read().reports.into_iter().map(|report| report.region).collect();
+  assert_eq!(performance::regions_in(&doc), named);
+}
+
+// Every row of a report names a load, and what it shows of it: a replica
+// the load has, or a day a steady chat is measured on.
+#[test]
+fn every_report_row_names_a_load_and_what_it_shows_of_it() {
+  let workloads = Workloads::read();
+  let loads: BTreeMap<&str, &Spec> = workloads.loads.iter().map(|spec| (spec.name.as_str(), spec)).collect();
+  for report in &workloads.reports {
+    for row in &report.rows {
+      let spec = loads.get(row.load.as_str()).unwrap_or_else(|| panic!("{}: no load {}", report.region, row.load));
+      let shown = match (&spec.workload, report.table) {
+        (Workload::Steady(steady), performance::Table::Storage) => row.day.is_some_and(|day| steady.measured_on.contains(&day)),
+        (Workload::Steady(_), _) | (_, performance::Table::Storage) => false,
+        (_, performance::Table::CatchingUp) => row.replica.is_some_and(|replica| replica < generate(spec).replicas.len()),
+        _ => true,
+      };
+      assert!(shown, "{}: {} shows nothing a load of its kind has", report.region, row.load);
+    }
   }
 }

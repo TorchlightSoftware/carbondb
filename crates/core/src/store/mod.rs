@@ -30,7 +30,7 @@
 //! failure, like an I/O error or corruption, and it is recorded here so the
 //! space stops whatever the statement's caller does with the error.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -85,19 +85,40 @@ pub struct Store {
   failure: Failure,
   statements: Rc<Statements>,
   scratch: Rc<Scratch>,
-  // Whether every commit waits until it is on disk, as the system database's
-  // do; otherwise only those made `on_disk`.
-  every_commit_on_disk: Cell<bool>,
+  synchronous: Synchronous,
+}
+
+// How a file's commits reach the disk, by SQLite's `synchronous` setting:
+// what `carbondb.toml`'s `[sqlite]` sets for every log and store on a
+// device (`crate::config`), and what the system database always does. At
+// `normal`, in WAL mode, a commit does not wait for the disk, and a power
+// loss may lose the file's last commits, never corrupting it; what the
+// device tells someone else is committed `on_disk` all the same. At `full`,
+// every commit waits for the disk. A device's own setting: it changes what
+// survives a power loss there, never what any replica computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Synchronous {
+  #[default]
+  Normal,
+  Full,
+}
+
+impl Synchronous {
+  fn pragma(self) -> &'static str {
+    match self {
+      Synchronous::Normal => "PRAGMA synchronous = NORMAL",
+      Synchronous::Full => "PRAGMA synchronous = FULL",
+    }
+  }
 }
 
 impl Store {
-  // A file at `synchronous = NORMAL` in WAL mode: a commit does not wait for
-  // the disk, and a power loss may lose the file's last commits, never
-  // corrupting it. What the device tells someone else is committed `on_disk`.
-  pub fn open(path: &Path) -> Result<Store> {
+  // A file in WAL mode, its commits reaching the disk as `synchronous` says.
+  pub fn open(path: &Path, synchronous: Synchronous) -> Result<Store> {
     let connection = Connection::open(path).map_err(sqlite)?;
     connection.busy_timeout(Duration::ZERO).map_err(sqlite)?;
-    connection.pragma_update(None, "synchronous", "normal").map_err(sqlite)?;
+    connection.execute_batch(synchronous.pragma()).map_err(sqlite)?;
     #[cfg(test)]
     tuning::apply(&connection)?;
     connection.pragma_update(None, "journal_mode", "wal").map_err(sqlite)?;
@@ -106,28 +127,21 @@ impl Store {
     let failure = Failure::default();
     let scratch = Rc::new(Scratch::open(Rc::clone(&failure))?);
     let writer = Writer::new(connection, |_| RefCell::default());
-    Ok(Store { path: path.to_path_buf(), writer, access, failure, statements: Rc::default(), scratch, every_commit_on_disk: Cell::new(false) })
-  }
-
-  // From now on every commit waits until it is on disk: for a file that
-  // changes rarely and holds what nothing else can rebuild, as the system
-  // database holds the device's keys.
-  pub fn every_commit_on_disk(&self) -> Result<()> {
-    self.every_commit_on_disk.set(true);
-    batch(self.connection(), &self.failure, "PRAGMA synchronous = FULL")
+    Ok(Store { path: path.to_path_buf(), writer, access, failure, statements: Rc::default(), scratch, synchronous })
   }
 
   // Run work whose commits must be on disk before the device tells anyone
   // of them: each commit it makes waits for the disk, which in WAL mode puts
-  // every earlier commit of the file there too. Made between transactions,
-  // since SQLite changes how a file syncs only outside one.
+  // every earlier commit of the file there too; then the file commits as its
+  // setting says again. Made between transactions, since SQLite changes how
+  // a file syncs only outside one.
   pub fn on_disk<T>(&self, work: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
-    if self.every_commit_on_disk.get() {
+    if self.synchronous == Synchronous::Full {
       return work(self);
     }
-    batch(self.connection(), &self.failure, "PRAGMA synchronous = FULL")?;
+    batch(self.connection(), &self.failure, Synchronous::Full.pragma())?;
     let done = work(self);
-    let restored = batch(self.connection(), &self.failure, "PRAGMA synchronous = NORMAL");
+    let restored = batch(self.connection(), &self.failure, self.synchronous.pragma());
     done.and_then(|done| restored.map(|_| done))
   }
 
@@ -437,32 +451,32 @@ pub(crate) fn from_sql(value: Sql) -> Value {
   }
 }
 
-// Pragmas a test sets on every store this thread opens, to measure what they
-// cost (`crate::testing::scenarios`). Each applies before the file turns to
-// WAL, while a new file's page size can still change.
+// The page size a test sets on every store this thread opens, to measure
+// what it costs (`crate::testing::scenarios`); how commits reach the disk is
+// the device's config instead (`Synchronous`). It applies before the file
+// turns to WAL, while a new file's page size can still change.
 #[cfg(test)]
 pub(crate) mod tuning {
-  use std::cell::RefCell;
-  use std::collections::BTreeMap;
+  use std::cell::Cell;
 
   use rusqlite::Connection;
 
   use crate::error::{Result, sqlite};
 
   thread_local! {
-    static PRAGMAS: RefCell<BTreeMap<String, String>> = RefCell::default();
+    static PAGE_SIZE: Cell<Option<u32>> = const { Cell::new(None) };
   }
 
-  // Run something with every store opened meanwhile set to these pragmas.
-  pub fn with<T>(pragmas: &BTreeMap<String, String>, run: impl FnOnce() -> T) -> T {
-    PRAGMAS.with(|set| set.replace(pragmas.clone()));
+  // Run something with every store opened meanwhile at this page size, or SQLite's own.
+  pub fn with_page_size<T>(page_size: Option<u32>, run: impl FnOnce() -> T) -> T {
+    PAGE_SIZE.set(page_size);
     let ran = run();
-    PRAGMAS.with(|set| set.take());
+    PAGE_SIZE.set(None);
     ran
   }
 
   pub(super) fn apply(connection: &Connection) -> Result<()> {
-    PRAGMAS.with(|set| set.borrow().iter().try_for_each(|(name, value)| connection.pragma_update(None, name, value).map_err(sqlite)))
+    PAGE_SIZE.get().map_or(Ok(()), |page_size| connection.pragma_update(None, "page_size", page_size).map_err(sqlite))
   }
 }
 
@@ -482,7 +496,7 @@ mod tests {
 
   fn store() -> (tempfile::TempDir, Store) {
     let directory = crate::testing::directory();
-    let store = Store::open(&directory.path().join("space.db")).unwrap();
+    let store = Store::open(&directory.path().join("space.db"), Synchronous::Normal).unwrap();
     store
       .run_batch("CREATE TABLE message (id TEXT PRIMARY KEY, text TEXT) WITHOUT ROWID; CREATE TABLE member (id TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TABLE carbon_result (hash TEXT PRIMARY KEY) WITHOUT ROWID")
       .unwrap();
@@ -499,25 +513,27 @@ mod tests {
   }
 
   #[test]
-  fn a_store_opened_with_pragmas_set_for_a_test_takes_them_and_the_next_does_not() {
+  fn a_store_opened_with_a_page_size_set_for_a_test_takes_it_and_the_next_does_not() {
     let directory = crate::testing::directory();
-    let pragmas = [("page_size".to_string(), "8192".to_string()), ("synchronous".to_string(), "full".to_string())].into();
-    let tuned = tuning::with(&pragmas, || Store::open(&directory.path().join("tuned.db")).unwrap());
-    let plain = Store::open(&directory.path().join("plain.db")).unwrap();
-    let read = |store: &Store| store.get("SELECT page_size, synchronous FROM pragma_page_size, pragma_synchronous", &[]).unwrap();
-    assert_eq!(read(&tuned), json!({"page_size": 8192, "synchronous": 2}));
-    assert_eq!(read(&plain), json!({"page_size": 4096, "synchronous": 1}));
+    let tuned = tuning::with_page_size(Some(8192), || Store::open(&directory.path().join("tuned.db"), Synchronous::Normal).unwrap());
+    let plain = Store::open(&directory.path().join("plain.db"), Synchronous::Normal).unwrap();
+    let read = |store: &Store| store.get("SELECT page_size FROM pragma_page_size", &[]).unwrap()["page_size"].clone();
+    assert_eq!((read(&tuned), read(&plain)), (json!(8192), json!(4096)));
   }
 
+  // At `normal` a store commits without waiting for the disk, but on_disk
+  // waits and then goes back to `normal`; at `full` every commit waits,
+  // on_disk too, and it stays at `full`.
   #[test]
-  fn a_store_commits_at_normal_but_on_disk_at_full_and_every_commit_once_asked() {
-    let (_directory, store) = store();
-    assert_eq!(synchronous(&store), json!(1));
-    let during = store.on_disk(|store| store.run("INSERT INTO message (id) VALUES ('m1')", &[]).map(|_| synchronous(store))).unwrap();
-    assert_eq!((during, synchronous(&store)), (json!(2), json!(1)));
-    store.every_commit_on_disk().unwrap();
-    store.on_disk(|store| store.run("INSERT INTO message (id) VALUES ('m2')", &[])).unwrap();
-    assert_eq!(synchronous(&store), json!(2));
+  fn a_store_commits_as_its_setting_says_and_on_disk_always_at_full() {
+    let directory = crate::testing::directory();
+    for (synchronous_set, set, during, after) in [(Synchronous::Normal, 1, 2, 1), (Synchronous::Full, 2, 2, 2)] {
+      let store = Store::open(&directory.path().join(format!("{synchronous_set:?}.db")), synchronous_set).unwrap();
+      store.run_batch("CREATE TABLE message (id TEXT PRIMARY KEY)").unwrap();
+      assert_eq!(synchronous(&store), json!(set), "{synchronous_set:?} as it opens");
+      let committing = store.on_disk(|store| store.run("INSERT INTO message (id) VALUES ('m1')", &[]).map(|_| synchronous(store))).unwrap();
+      assert_eq!((committing, synchronous(&store)), (json!(during), json!(after)), "{synchronous_set:?} on disk, then after");
+    }
   }
 
   #[test]

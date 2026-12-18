@@ -63,7 +63,7 @@ use crate::hash::to_hex;
 use crate::ops::clock::wall;
 use crate::ops::prune::{self, Pruned};
 use crate::ops::snapshots::{self, agreed, needed};
-use crate::store::Store;
+use crate::store::{Store, Synchronous};
 
 // The protocol devices ask each other for horizons and snapshots on.
 const ALPN: &[u8] = b"carbondb/snapshots/1";
@@ -317,7 +317,7 @@ impl Carbon {
     let horizons = self.horizons(channel)?;
     let decided = horizons.decided.iter().find(|horizon| horizon.hash == hash).ok_or_else(|| internal(format!("This device holds no decided horizon {hash}")))?;
     let log = channel.log();
-    if self.pruned_as_of(channel)? > decided.as_of || !prune::holds_to(log, &decided.cutline)? || !self.settled_before(channel, decided.as_of)? {
+    if self.pruned_as_of(channel)? > decided.as_of || !prune::holds_to(log, &decided.cutline, &horizons.decided)? || !self.settled_before(channel, decided.as_of)? {
       return Err(internal(format!("This device cannot build a snapshot at horizon {hash}")));
     }
     let (recorded_by, _) = recorded_horizon(log, self.store(&channel.id)?.store(), hash)?;
@@ -328,7 +328,7 @@ impl Carbon {
     for store in self.replicated_stores_in(channel)? {
       let name = store.runs.name.clone();
       let into = directory.join(format!("{name}.db"));
-      let cells = snapshots::build(store.store().path(), &into, decided.as_of)?;
+      let cells = snapshots::build(store.store().path(), &into, decided.as_of, channel.synchronous())?;
       if decided.stores.get(&name) != Some(&cells) {
         return Err(internal(format!("This device's [{name}] does not come to the cell hash horizon {hash} signed")));
       }
@@ -511,11 +511,12 @@ impl Carbon {
   // `[channel]` keeps, counting member devices' endorsements only.
   fn verify_snapshot(&self, chosen: &Chosen, files: &[(String, PathBuf)]) -> Result<Verified> {
     let signed = &chosen.horizon.proposal.stores;
+    let synchronous = self.config.sqlite.synchronous;
     for (name, file) in files {
-      snapshots::check(file, signed.get(name).ok_or_else(|| internal(format!("Horizon {} signed no [{name}]", chosen.horizon.proposal.hash())))?)?;
+      snapshots::check(file, signed.get(name).ok_or_else(|| internal(format!("Horizon {} signed no [{name}]", chosen.horizon.proposal.hash())))?, synchronous)?;
     }
     let channel_file = files.iter().find(|(name, _)| name == "channel").map(|(_, file)| file).ok_or_else(|| internal("A snapshot holds a [channel]"))?;
-    check_channel(channel_file, &chosen.horizon, &chosen.member_devices)
+    check_channel(channel_file, &chosen.horizon, &chosen.member_devices, synchronous)
   }
 
   // Start a channel from a verified snapshot: its replicated stores are
@@ -570,8 +571,8 @@ fn refuse(reply: oneshot::Sender<Told>, why: &str) {
 // keeps, counting member devices' endorsements only. Answers what it
 // restores: the store id it names for each service, and its policy's
 // `verify_min`.
-fn check_channel(file: &Path, horizon: &Horizon, members: &BTreeSet<String>) -> Result<Verified> {
-  let snapshot = Store::open(file)?;
+fn check_channel(file: &Path, horizon: &Horizon, members: &BTreeSet<String>, synchronous: Synchronous) -> Result<Verified> {
+  let snapshot = Store::open(file, synchronous)?;
   let counted = Horizon { endorsements: horizon.endorsements.iter().filter(|signed| members.contains(&signed.device)).cloned().collect(), ..horizon.clone() };
   chain::holds_after_tables(&snapshot, &counted, &all_verify)?;
   let ids = snapshot.all("SELECT name, space FROM service", &[])?.iter().filter_map(|row| Some((row["name"].as_str()?.to_string(), row["space"].as_str()?.to_string()))).collect();
